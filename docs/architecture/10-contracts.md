@@ -118,7 +118,7 @@ pub struct LoadEnv<'a> {
 
 分离的理由：dry-run、GUI 结构预览、服务的"先给用户看目录再确认"都只需要 Outline，不应付出整书转换的代价。probe 必须廉价（只看文件名/URL 与少量元数据，不解析正文）。
 
-前端优先级 = Converter 的注册顺序（默认 mdbook → md → web），多个命中取第一个。
+前端优先级 = Converter 的注册顺序（默认 mdbook → md → web → pdf），多个命中取第一个。
 
 ### 前端义务清单（load 产出的硬性要求）
 
@@ -129,18 +129,22 @@ pub struct LoadEnv<'a> {
 5. **单项失败 → warning 继续**：绝不因单个文件/页面失败中止，更不允许 panic。
 6. **不做通用 HTML 处理**：高亮、链接改写、折行归 pass，前端不做——这是防止职责漂移的关键条款。
 
-### pdf 前端：设计要点（2026-10-30 评估定稿，未实施）
+### pdf 前端（2026-10-31 契约定稿；非扫描版重排路线）
 
-非扫描版 PDF → EPUB 的**重排路线**（提取文字与插图重建语义，非页面图嵌入）。输入侧第四前端，与 Writer 处"未来 pdf 输出格式"的注释无关。架构上是标准新前端活：归一为 BookDraft 后，后续管线（asset-resolve / writer / golden）零改动复用；实施时按上述义务清单执行，并在 30-frontends.md 增补专节。要点：
+非扫描版 PDF → EPUB 的**重排路线**（提取文字与插图重建语义，非页面图嵌入）。输入侧第四前端，归一为 BookDraft 后管线（asset-resolve / writer / golden）零改动复用。细节专节 30-frontends.md「pdf 前端」；本节钉跨团队口径。
 
-- **引擎选型（实施时拍板）**：建议 `mupdf-rs` 优先——AGPL-3.0 与本项目 License 同源（ADR 0012），MuPDF 已随 mutool 冒烟验证过生态；备选 `pdfium-render`（提取质量相当，但六个发布目标各带一份动态库，Releases 流水线负担不小）。
-- **乱码防线**：非标准编码 / 缺 ToUnicode 的嵌入字体提取出乱码——按提取结果 CJK/控制字符比例检查，报容忍轨 warning，不静默产出坏书。
-- **文字复原**：断词跨行合并（de-hyphenation）、连字 fi/fl 规范化、CJK 不插假空格（PDF 内 CJK 无空格是常态，勿按西文逻辑补格）。
-- **噪音剔除**：跨页重复模式检测剔除页眉/页脚/页码——reflow 质量第一杀手。
-- **结构重建**：标题层级按同文档内字号相对聚类（不拍绝对 pt 值）；代码块按等宽字体聚类；阅读顺序 XY-cut；表格第一版放弃（区域截图 + warning）；矢量插图渲染位图为有损降级（+ warning）；链接保留 URI annotation，内部 GoTo 尽力转锚点、失败降级纯文本。
-- **扫描版显式拒绝**：整本文本量为 0 → 致命轨"疑似扫描版需 OCR"，不静默出空书。
-- **确定性**：同一 PDF 字节必须产出同一 EPUB 字节（golden 回归可测），字号聚类等浮点/顺序判定钉死确定性排序。
-- 每个启发式配一条 `WarningCode` 扩码（只增不改语义）与测试；故障上报按三接收点口径。
+- **引擎（拍板实证）**：`mupdf` 0.7（messense/mupdf-rs，捆绑 MuPDF 1.27.1 C 源，`default-features = false`——关掉 system-fonts 即无 fontconfig 系统依赖，自包含 C 构建）。依据：AGPL-3.0 与项目同源（ADR 0012）；结构化文本逐字符给出 `char/origin/size/font`（字号/等宽聚类与 XY-cut 的数据面全齐）+ `links()`（URI 与已解析 GoTo dest）+ `to_pixmap`（区域截图）+ `outlines()`（书签树）+ 嵌入图原字节提取。`pdfium-render` 否决：六发布目标各带动态库且 musl 双目标无预编译 .so。构建代价（已实证）：构建期 bindgen → 各平台需 libclang（开发机自装；GitHub runner 预装 LLVM）；Windows 走 MSBuild、Linux 自 make；`Document::from_bytes` 直收字节无需临时文件。
+- **probe**：Vfs 源中恰好一个 `.pdf` 文件 → `Matched { kind: "pdf" }`；0 个或 ≥2 个 → NoMatch。Outline = 书签树（无书签单项；解析失败降级单项并收 warning）；probe 不解析页面内容。
+- **章节划分**：书签顶层项 = 章（`down` 子树 → TocItem 嵌套），目标页即章起点（XYZ/FitH dest 携带 y 时页内切分，否则整页归新章）；章内标题仍由字号聚类生成。无书签 → 单章，题取 metadata title（空或 `"(anonymous)"` 回退文件名 stem）。`Chapter.source` 一律 = PDF 文件的 `SourceKey::Path`。
+- **文字复原**：相邻字符 x 间隙 > 0.25×字号 → 插一个空格（两侧任一 CJK 不插）；行尾连字符 + 次行首小写字母 → 去连字符拼接且不补空格；U+FB00–FB06 连字规范化（ﬁ→fi 等）；拼接处 CJK 对 CJK/CJK 对标点不补空格。
+- **噪音剔除**：页顶带（y < 8% 页高）/ 页底带（y > 92% 页高）内行的规范化文本（数字 → `#`、空白压缩）跨页出现次数 ≥ max(3, 60% 页数) → 判页眉/页脚/页码剔除；总页数 < 3 不启用（证据不足）。剔除量汇总一条 warning，不逐行刷屏。
+- **结构重建**：标题 = 字号相对聚类（正文号 = 按字符数加权众数、0.1 pt 档；候选 = size ≥ 正文×1.15 的短单行；候选档位从大到小映射 h1/h2/h3）；代码块 = 等宽字体名（剥 `XXXXXX+` 子集前缀后不区分大小写含 mono/courier/consol 等）连续行合并 `<pre><code>`；阅读顺序 = XY-cut（横竖交替递归，间隙阈值钉死）；图形区域 = 渲染差分（页 pixmap vs 文字 quad 粗网格掩码的连通域）——横竖长直线占比高判表格 → 区域截图 + 放弃语义重建，否则判矢量插图 → 区域截图；两者都渲染位图入 assets。嵌入图提取：mupdf-rs 无原字节流出口（仅 `image.to_pixmap()`），实现为**重渲染 PNG**——同版本渲染确定性成立；跨平台字节一致由发布自举烟测实证，若漂移则 golden 书去图并降级为行为测试盖（预案）。
+- **链接**：URI annotation 原样保留 `<a href>`；GoTo 目标尽力解析为书内锚点（目标页 + y → 所在章的标题 slug），失败降级纯文本。
+- **乱码防线**：全文控制字符（除制表/换行/回车）+ U+FFFD + 私用区占比 > 5% → warning（容忍轨，不静默产出坏书）。
+- **扫描版拒绝**：噪音剔除后正文可提取字符数为 0 → `BuildError` 致命轨"疑似扫描版需 OCR"，不静默出空书（页眉/页脚也算字符，故判定必须在噪音剔除之后）。
+- **确定性**：同一 PDF 字节 → 同一 EPUB 字节。全部判定在固定序结构上（BTreeMap / 排序向量），浮点比较一律 `total_cmp` + 固定阈值；golden 书不设重渲染区域（位图路径由行为测试盖，规避跨平台光栅化字节差进 golden）。
+- **WarningCode 扩码（5，只增不改）**：`pdf-garbled-text` / `pdf-table-skipped` / `pdf-vector-rasterized` / `pdf-noise-stripped` / `pdf-link-degraded`；扫描版拒绝走致命轨不是 warning。每个启发式至少一条测试；fixture PDF 语料入库 `fixtures/pdf/`（生成脚本 `scripts/gen-pdf-fixtures.py`，reportlab invariant 模式）。
+- **义务清单执行差异**：干净 HTML 天然成立（重排产物）；heading id 走 slug 去重同算法；单页提取失败 → warning 跳过该页继续（义务 5）。
 
 ## IR 枢轴：BookDraft
 

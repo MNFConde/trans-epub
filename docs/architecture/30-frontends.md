@@ -94,9 +94,28 @@ include 的 path 以 src 根（SUMMARY 所在目录）为基经 RelPath 校验�
 
 Url 世界章节的 `a[href]` 解析：相对引用以页面 URL join 成绝对 URL；**同源**（scheme+authority 一致）绝对 http(s) 链接也算书内候选——文档站内链常以绝对 URL 书写；`//host` 协议相对补全后同判。命中章节/资产照常改写；**未入书的同源链接绝对化保留**（站外仍可点）+ `LinkUnresolved` warning，不像 Path 世界那样降级纯文本（悬空相对引用会过不了 epubcheck，绝对化两全）。跨源与 mailto: 等原样保留。
 
+## pdf 前端（2026-10-31 落地）
+
+非扫描版 PDF → EPUB 重排。引擎 `mupdf` 0.7（`default-features = false`，捆绑 MuPDF 1.27.1 C 源；AGPL 与项目同源）；契约与阈值口径在 10-contracts.md「pdf 前端」，本节记实现形态。代码 `frontends/pdf/` 子模块：`extract.rs`（mupdf → 页面中间模型：行/字符/字号/字体/图块）、`restore.rs`（文字复原）、`noise.rs`（页眉页脚剔除）、`structure.rs`（XY-cut + 聚类 + HTML 生成）、`graphics.rs`（渲染差分图形区域 + 截图）。
+
+### probe / 章节
+
+walk 命中恰好一个 `.pdf` → `kind: "pdf"`，outline = 书签树（`Document::outlines()`，不解析页面内容）；无书签或解析失败 → 单项（题取 metadata title，空或 `"(anonymous)"` 回退文件名 stem）。load 分章按书签顶层项（dest 页 + XYZ/FitH 的 y 页内切分）；章内标题由字号聚类重新生成（书签只管分章与 toc，不产 heading）。`Chapter.source` 统一为 PDF 文件 Path 键。
+
+### load 管线（页 → 块 → 书）
+
+1. 逐页 `to_text_page` 提字符（`char/origin/size/font`）与图块（嵌入图原字节登记 assets）；行内空格按字符 x 间隙 > 0.25×字号重建（CJK 不插）。
+2. 行 → 段：字号/字体一致性 + 垂直间距；跨行复原（去断词、连字规范化 U+FB00–FB06）。
+3. XY-cut 定阅读顺序；页眉页脚带（±8% 外沿）跨页重复模式剔除（页数 ≥ 3 才启用）。
+4. 结构标注：字号相对聚类 → h1/h2/h3（候选 = 正文×1.15 的短单行）；等宽字体连续行 → `<pre><code>`（剥 `XXXXXX+` 子集前缀判定）。
+5. 图形区域：pixmap 与文字 quad 粗网格掩码差分的连通域——直线占比高判表格（区域截图 + warning），否则矢量插图（区域截图 + warning）。
+6. 汇总检查：乱码比例（>5% → warning）；噪音剔除后正文字符数 = 0 → 致命轨"疑似扫描版需 OCR"。
+
+HTML 输出契约：`<h1..h3 id>`（slug 去重同算法）/ `<p>` / `<pre><code>` / `<img src>`（assets Path 键）/ `<a href>`（URI 原样；GoTo 解析成书内 `#slug`，失败纯文本 + warning）。单页提取失败 → warning 跳页继续。与 pass 链的配合：highlight pass 只碰 `language-X` 类（pdf 代码块无语言标注，静默跳过）；link-rewrite 只见 URI 与 `#anchor`，Path 世界既有语义自然兼容。
+
 ## 前端选择协调
 
-注册顺序即优先级：**mdbook → md → web**（默认注册序全量落地）。mdbook 先探（发现 book.toml/SUMMARY.md 即接管，散装 md 规则不会误吃 mdBook 项目）；web 只认 Pages 源，md / mdbook 只认 Vfs 源，互不冲突。多命中属正常（散装 md 目录同时也是"一堆 md 文件"），取第一个，其余作为 alternatives 呈现给壳层。
+注册顺序即优先级：**mdbook → md → web → pdf**（默认注册序全量落地）。mdbook 先探（发现 book.toml/SUMMARY.md 即接管，散装 md 规则不会误吃 mdBook 项目）；web 只认 Pages 源，md / mdbook / pdf 只认 Vfs 源，互不冲突（pdf 只吃恰好一个 `.pdf` 的 Vfs，探测面与其他前端不相交）。多命中属正常（散装 md 目录同时也是"一堆 md 文件"），取第一个，其余作为 alternatives 呈现给壳层。
 
 ## golden fixtures 要求
 
@@ -105,3 +124,4 @@ Url 世界章节的 `a[href]` 解析：相对引用以页面 URL join 成绝对 
 | md | 纯平铺排序、数字前缀、嵌套目录树、README 上提、front matter order/title、含表格/脚注/admonition/任务列表的方言样本、本地+远程+data: 图片 |
 | mdbook | 嵌套 SUMMARY（≥3 层）、part 标题、draft 章、include 区间语法、rustdoc_include 锚点、hide 行、缺失 include 目标 |
 | web | 四个预设各一组样本页（`fixtures/web/presets/`）+ 脏 HTML 边角集（golden 样书 `web`：缺 main/article 的 `.markdown-body` 页、代码块无 language class、相对/绝对/同源绝对混合链接、非 UTF-8 编码页、重复 URL、非 HTML 资源） |
+| pdf | 书签两章 + 字号三级标题 + 等宽代码块 + 断词/连字 + CJK 无空格 + URI/GoTo 链接 + 嵌入图（golden 字节级）；纯图扫描样（致命轨负例）；双栏页（XY-cut）；表格页（放弃语义重建 + warning）；无书签单章样（`fixtures/pdf/`，生成脚本 `scripts/gen-pdf-fixtures.py`） |
