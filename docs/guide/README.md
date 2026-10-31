@@ -4,14 +4,14 @@ status: active
 summary: "用户手册入口：受众与三分钟上手（路径族/crawl/dry-run），指向安装页与命令参考页；架构与决策另走 docs 文档地图"
 tags: [trans-epub, guide, entry]
 created: 2026-10-25
-updated: 2026-10-25
+updated: 2026-10-31
 related: ["install.md", "cli.md", "../README.md"]
 authoring_mode: ai_generated
 ---
 
 # trans-epub 用户手册
 
-把 markdown / mdBook / 静态文档站变成 EPUB3 电子书。本手册面向**最终用户**——只想把书转出来，不关心内部结构；架构与设计决策见[文档地图](../README.md)。
+把 markdown / mdBook / 静态文档站 / 非扫描版 PDF 变成 EPUB3 电子书。本手册面向**最终用户**——只想把书转出来，不关心内部结构；架构与设计决策见[文档地图](../README.md)。
 
 ## 三分钟上手
 
@@ -24,6 +24,9 @@ trans-epub ./my-book --dry-run
 
 # 3. 在线文档站：采集 + 转换一步完成（mkdocs/docusaurus/vitepress/gitbook 有预设）
 trans-epub crawl https://example.com/docs/ --preset mkdocs -o docs.epub
+
+# 4. 非扫描版 PDF → 重排 EPUB（PDF 书签分章；扫描版会显式拒绝）
+trans-epub ./manual.pdf -o manual.epub
 ```
 
 不确定输入会被识别成什么时，先跑 `--dry-run`。
