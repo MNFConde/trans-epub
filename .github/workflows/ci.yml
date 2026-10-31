@@ -26,6 +26,11 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      # pdf 前端 mupdf-sys 构建期 bindgen 需要 libclang（runner 预装，
+      # 显式安装防镜像变动；口径 10-contracts.md「pdf 前端」构建代价条）
+      - name: 安装 libclang（mupdf bindgen 依赖）
+        run: sudo apt-get update && sudo apt-get install -y libclang-dev
+
       - name: cargo fmt --check
         run: cargo fmt --check --all
 
@@ -90,6 +95,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: msrv-1.85
+
+      - name: 安装 libclang（mupdf bindgen 依赖）
+        run: sudo apt-get update && sudo apt-get install -y libclang-dev
 
       - name: cargo check --workspace --all-targets（1.85.0 工具链）
         run: cargo check --workspace --all-targets

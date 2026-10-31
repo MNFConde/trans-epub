@@ -66,6 +66,26 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y musl-tools
 
+      # mupdf 的 musl 交叉：Makefile 里 tessocr.cpp / zxingbarcode.cpp 两个
+      # C++ stub（功能关闭时整文件宏裁空、零符号引用）也要 C++ 编译器，
+      # 而 musl-tools 无 musl-g++——用宿主 g++ 编空 TU 即安全，链接仍走
+      # musl-gcc（2026-10-31 本地实证：全链构建+链接通过）
+      - name: musl 交叉编译器变量（C=musl-gcc / C++=宿主 g++ 编空 stub）
+        if: contains(matrix.target, 'linux-musl')
+        run: |
+          TGT=$(echo "${{ matrix.target }}" | tr 'a-z-' 'A-Z_')
+          GCCINC=$(x86_64-linux-gnu-gcc -print-file-name=include)
+          echo "CC_${TGT}=musl-gcc" >> "$GITHUB_ENV"
+          echo "CXX_${TGT}=g++"     >> "$GITHUB_ENV"
+          echo "AR_${TGT}=ar"       >> "$GITHUB_ENV"
+          # bindgen 交叉时按 musl target 解析头文件——musl sysroot 没有编译器
+          # 自带的 stddef.h 等自由头，补 musl 头目录 + GCC 自由头目录
+          echo "BINDGEN_EXTRA_CLANG_ARGS_${TGT}=-I/usr/include/x86_64-linux-musl -I$GCCINC" >> "$GITHUB_ENV"
+
+      - name: 安装 libclang（mupdf bindgen 依赖）
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libclang-dev
+
       - name: 构建
         run: cargo build --release --target ${{ matrix.target }}
 
