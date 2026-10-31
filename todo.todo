@@ -124,7 +124,7 @@ trans-epub:
     ✔ 噪音剔除：±8% 页高带内规范化文本（数字折叠为 #）跨页 ≥max(3,60%页数) 剔除，页数<3 不启用；汇总一条 warning
     ✔ 结构重建：字号相对聚类（正文号=加权众数 0.1pt 档，候选≥1.08× 短单行，档位大→小映射 h1/h2/h3）；等宽连续行合并 pre/code（剥 XXXXXX+ 子集前缀）；XY-cut 纵横交替递归（跨栏标题不切分实证）；表格=渲染差分像素级掩码连通域+横竖直线占比分类（8pt 粗网格掩码会吃细线/留抗锯齿残影——像素级重写实证）；嵌入图经 PRESERVE_IMAGES 旗标提取（缺旗标 stext 不产图块）；GoTo→同章标题 slug 锚点（72pt 容差），失败降级纯文本
     ✔ 确定性钉子：golden 第 6 本 pdf.epub（golden 书不含表格区域截图——重渲染路径由行为测试盖）；同 PDF 字节→同 EPUB 字节 Windows/musl-Linux 双平台 golden 字节一致（含重渲染 PNG）；聚类/顺序全 total_cmp+BTreeMap 固定序
-    ✔ 质量面：夹具六书+multi 负例入库（scripts/gen-pdf-fixtures.py 台账）；行为测试 9 条+纯逻辑单测（restore 13/noise 6）；epubcheck 六本 ALL GREEN（抓出并修复：空 dc:language——补前端语言链、span 叶子 RSC-005——toc 丢弃无子节点分组项、.img 扩展名 PKG-021——writer assign_assets 扩展名以嗅探为准）；musl 交叉全链实证（musl-gcc+宿主 g++ 编宏裁空 C++ stub+bindgen 补 musl/GCC include）；mutool 冒烟 6 本全绿；crapper 拆分 load 59.6→9.3
+    ✔ 质量面：夹具六书+multi 负例入库（scripts/gen-pdf-fixtures.py 台账）；行为测试 9 条+纯逻辑单测（restore 13/noise 6）；epubcheck 六本 ALL GREEN（抓出并修复：空 dc:language——补前端语言链、span 叶子 RSC-005——toc 丢弃无子节点分组项、.img 扩展名 PKG-021——writer assign_assets 扩展名以嗅探为准）；musl 交叉全链实证（musl-gcc+宿主 g++ 编宏裁空 C++ stub+bindgen 补 musl/GCC include）；mutool 冒烟 6 本全绿；crapper 拆分 load 59.6→9.3；mutator 全量重跑收口（2026-11-01：406 位点 401 杀死/0 幸存/5 未覆盖——四处真实空档补测：nobm 无书签样书 + report_failed_pages/inline_html/flows_of_chapter 单测，237 全绿）
   二期 · GUI（暂缓）:
     ☐ GUI 框架选型：Tauri 复用 core vs egui 纯 Rust（决策后立 ADR）
     ☐ 结构预览（Outline 勾选剔除）+ 配置 + 出书
