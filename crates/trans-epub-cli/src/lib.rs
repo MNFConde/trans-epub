@@ -428,7 +428,7 @@ fn dry_run(converter: &Converter, source: &Source, config: &ResolvedConfig) -> R
     let matched = converter.probe(source, config);
     let Some((name, outline)) = matched.first() else {
         eprintln!(
-            "trans-epub: no frontend matched the input (mdbook / loose markdown / crawled pages supported)"
+            "trans-epub: no frontend matched the input (mdbook / loose markdown / static site / pdf supported)"
         );
         return Ok(EXIT_USAGE);
     };

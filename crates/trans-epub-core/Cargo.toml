@@ -13,6 +13,13 @@ data-url = "0.3.2"
 ego-tree = "0.11"
 # web 前端编码链（content_type charset > meta 嗅探 > UTF-8）
 encoding_rs = "0.8"
+# pdf 前端引擎（非扫描版重排；捆绑 MuPDF C 源自包含构建——构建期 bindgen
+# 需 libclang；AGPL 与项目同源，口径 10-contracts.md「pdf 前端」）。
+# git 钉版而非 crates.io 0.7.0：0.7.0 在 MSVC 上编译不过（device/native.rs
+# 缺 max_align_t，master d03a171 已修未发版）；crates.io 暂缓（ADR 0013），
+# 未来发版后可切回。base14-fonts 必开——master 把 base-14 字体做成 feature，
+# 关掉则非内嵌 Helvetica 等文本提取为空（fixture golden 钉此行为）。
+mupdf = { git = "https://github.com/messense/mupdf-rs", rev = "d03a17106e0164fe84c6e7fbe415cda20297825f", default-features = false, features = ["base14-fonts"] }
 globset = "0.4"
 html5ever = "0.40"
 scraper = { version = "0.29", features = ["deterministic"] }

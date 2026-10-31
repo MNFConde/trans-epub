@@ -1,0 +1,355 @@
+//! 结构重建（纯函数）：XY-cut 阅读顺序、字号相对聚类标题、等宽聚类代码块、
+//! 段落分组。阈值口径 10-contracts.md「pdf 前端」，全部钉死；
+//! 浮点比较一律 `total_cmp`，计数用 BTreeMap——同输入同输出。
+
+use super::restore::LineText;
+use super::{RawLine, RawPage};
+
+/// 纵向（分栏）切割最小 x 间隙（pt）。
+const COL_GAP: f32 = 10.0;
+/// 标题候选：字号 ≥ 正文 × 1.08 且为短单行。
+const HEAD_FACTOR: f32 = 1.08;
+/// 标题文本长度上限（字符数）。
+const HEAD_MAX_CHARS: usize = 120;
+/// 段落延续：与前行的盒间隙 ≤ 正文 × 0.6。
+const PARA_FACTOR: f32 = 0.6;
+
+/// 全文档统计：正文字号 = 按字符数加权的 0.1pt 档众数。
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct DocStats {
+    pub body_size: f32,
+}
+
+pub(crate) fn doc_stats(pages: &[RawPage]) -> DocStats {
+    let mut hist: std::collections::BTreeMap<i32, u32> = std::collections::BTreeMap::new();
+    for page in pages {
+        for line in &page.lines {
+            for c in &line.chars {
+                // 退化字号（≤0）不参与统计
+                if c.size > 0.0 {
+                    *hist.entry((c.size * 10.0).round() as i32).or_insert(0) += 1;
+                }
+            }
+        }
+    }
+    let body = hist
+        .into_iter()
+        .max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0))) // 并列取较小字号（确定性）
+        .map_or(10.0, |(k, _)| k as f32 / 10.0);
+    DocStats { body_size: body }
+}
+
+/// 行主导字号（行内字符 0.1pt 档众数；并列取较小值）。
+fn line_size(line: &RawLine) -> f32 {
+    let mut hist: std::collections::BTreeMap<i32, u32> = std::collections::BTreeMap::new();
+    for c in &line.chars {
+        *hist.entry((c.size * 10.0).round() as i32).or_insert(0) += 1;
+    }
+    hist.into_iter()
+        .max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0)))
+        .map_or(0.0, |(k, _)| k as f32 / 10.0)
+}
+
+fn line_mono(line: &RawLine) -> bool {
+    !line.chars.is_empty() && line.chars.iter().all(|c| c.mono)
+}
+
+/// 页内切片：章节切分后的一页内容（行/图都是页字段的借用 +
+/// 图用页 images 下标回指）。
+pub(crate) struct PageSlice<'a> {
+    pub lines: Vec<&'a RawLine>,
+    /// (page.images 下标, rect)。
+    pub images: Vec<(usize, (f32, f32, f32, f32))>,
+}
+
+/// 阅读顺序原子。
+#[derive(Debug, Clone)]
+pub(crate) enum Item<'a> {
+    Line(&'a RawLine),
+    /// slice.images 下标。
+    Image(usize),
+}
+
+impl Item<'_> {
+    fn rect<'a>(&self, slice: &PageSlice<'a>) -> (f32, f32, f32, f32) {
+        match self {
+            Item::Line(l) => {
+                let x0 = l.chars.first().map_or(0.0, |c| c.x);
+                let x1 = l.chars.last().map_or(0.0, |c| c.x + c.w);
+                let top = l.chars.iter().map(|c| c.size).fold(0.0_f32, f32::max);
+                (x0, l.y - top, x1, l.y)
+            }
+            Item::Image(i) => slice.images[*i].1,
+        }
+    }
+}
+
+/// 单页切片阅读顺序：XY-cut（先纵后横交替递归，取最大不跨越间隙），
+/// 叶层按 (y, x) 排序。
+pub(crate) fn order_slice<'a>(slice: &PageSlice<'a>, stats: &DocStats) -> Vec<Item<'a>> {
+    let mut items: Vec<Item<'a>> = slice.lines.iter().map(|l| Item::Line(l)).collect();
+    items.extend((0..slice.images.len()).map(Item::Image));
+    if items.len() <= 1 {
+        return items;
+    }
+    xycut(items, slice, stats.body_size * 1.2)
+}
+
+fn xycut<'a>(items: Vec<Item<'a>>, slice: &PageSlice<'a>, row_gap: f32) -> Vec<Item<'a>> {
+    if let Some((left, right)) = try_split(&items, slice, true, COL_GAP) {
+        let mut out = xycut(left, slice, row_gap);
+        out.extend(xycut(right, slice, row_gap));
+        return out;
+    }
+    if let Some((top, bottom)) = try_split(&items, slice, false, row_gap) {
+        let mut out = xycut(top, slice, row_gap);
+        out.extend(xycut(bottom, slice, row_gap));
+        return out;
+    }
+    let mut keyed: Vec<((f32, f32), Item<'a>)> = items
+        .into_iter()
+        .map(|it| {
+            let r = it.rect(slice);
+            ((r.1, r.0), it)
+        })
+        .collect();
+    keyed.sort_by(|a, b| a.0.0.total_cmp(&b.0.0).then(a.0.1.total_cmp(&b.0.1)));
+    keyed.into_iter().map(|(_, it)| it).collect()
+}
+
+/// 在 `vertical` 轴上找最大不跨越间隙（≥ min_gap）切成两半；
+/// 找不到返回 None。间隙按 (大小降序, 位置升序) 取最优——确定性。
+fn try_split<'a>(
+    items: &[Item<'a>],
+    slice: &PageSlice<'a>,
+    vertical: bool,
+    min_gap: f32,
+) -> Option<(Vec<Item<'a>>, Vec<Item<'a>>)> {
+    let axis = |r: (f32, f32, f32, f32)| if vertical { (r.0, r.2) } else { (r.1, r.3) };
+    let rects: Vec<(f32, f32)> = items.iter().map(|it| axis(it.rect(slice))).collect();
+    let mut order: Vec<usize> = (0..items.len()).collect();
+    order.sort_by(|&i, &j| {
+        rects[i]
+            .0
+            .total_cmp(&rects[j].0)
+            .then(rects[i].1.total_cmp(&rects[j].1))
+    });
+    let mut best: Option<(f32, f32)> = None; // (split 坐标, gap)
+    for w in order.windows(2) {
+        let (a, b) = (rects[*w.first()?], rects[*w.last()?]);
+        let gap = b.0 - a.1;
+        if gap < min_gap {
+            continue;
+        }
+        let split = (a.1 + b.0) / 2.0;
+        // 有条目跨越此间隙（如横跨双栏的标题）则不可切
+        if rects.iter().any(|&(lo, hi)| lo < split && hi > split) {
+            continue;
+        }
+        if best.is_none_or(|(_, g)| gap > g) {
+            best = Some((split, gap));
+        }
+    }
+    let split = best?.0;
+    let (mut left, mut right) = (Vec::new(), Vec::new());
+    for it in items {
+        if axis(it.rect(slice)).0 < split {
+            left.push(it.clone());
+        } else {
+            right.push(it.clone());
+        }
+    }
+    Some((left, right))
+}
+
+/// 章内语义流（已定序）。
+pub(crate) enum Flow {
+    Heading {
+        level: u8,
+        text: LineText,
+        page: u32,
+        y: f32,
+    },
+    Para(LineText),
+    Code(String),
+    /// (全局页号, 页 images 下标)——嵌入图 / 表格截图 / 矢量截图统一走图。
+    Image((u32, usize)),
+}
+
+/// 标题字号档：候选字号（0.1pt 桶）→ h 级别（1..=3）。
+pub(crate) struct HeadLevels {
+    levels: std::collections::BTreeMap<i32, u8>,
+}
+
+impl HeadLevels {
+    /// 全文档收集标题候选（字号 ≥ 正文×1.08 的短非等宽行），
+    /// 候选字号从大到小映射 h1/h2/h3。
+    pub(crate) fn collect(pages: &[RawPage], stats: &DocStats) -> HeadLevels {
+        let mut candidates: std::collections::BTreeMap<i32, u32> =
+            std::collections::BTreeMap::new();
+        for page in pages {
+            for line in &page.lines {
+                if line_mono(line) {
+                    continue;
+                }
+                let size = line_size(line);
+                if size >= stats.body_size * HEAD_FACTOR && line.chars.len() <= HEAD_MAX_CHARS {
+                    *candidates.entry((size * 10.0).round() as i32).or_insert(0) += 1;
+                }
+            }
+        }
+        let mut sizes: Vec<i32> = candidates.into_keys().collect();
+        sizes.sort_unstable_by(|a, b| b.cmp(a));
+        let mut levels = std::collections::BTreeMap::new();
+        for (i, size) in sizes.into_iter().take(3).enumerate() {
+            levels.insert(size, i as u8 + 1);
+        }
+        HeadLevels { levels }
+    }
+
+    fn level_of(&self, size: f32) -> Option<u8> {
+        self.levels.get(&((size * 10.0).round() as i32)).copied()
+    }
+}
+
+/// 章 = 页序切片流（每片带其全局页号）。产出语义流；
+/// 段落跨页延续只看字号同档（页界无视觉间隙可用）。
+pub(crate) fn flows_of_chapter<'a>(
+    slices: &[(u32, PageSlice<'a>)],
+    stats: &DocStats,
+    heads: &HeadLevels,
+) -> Vec<Flow> {
+    let mut flows: Vec<Flow> = Vec::new();
+    let mut para = ParaAcc::default();
+    let mut head: Option<HeadAcc> = None;
+    let mut code: Vec<String> = Vec::new();
+    for &(page_index, ref slice) in slices {
+        for item in order_slice(slice, stats) {
+            match item {
+                Item::Image(i) => {
+                    flush_head(&mut flows, &mut head);
+                    flush_para(&mut flows, &mut para);
+                    flush_code(&mut flows, &mut code);
+                    flows.push(Flow::Image((page_index, slice.images[i].0)));
+                }
+                Item::Line(line) => {
+                    let text = super::restore::line_text(&line.chars);
+                    let size = line_size(line);
+                    if line_mono(line) {
+                        flush_head(&mut flows, &mut head);
+                        flush_para(&mut flows, &mut para);
+                        code.push(text.text);
+                        continue;
+                    }
+                    flush_code(&mut flows, &mut code);
+                    if let Some(level) = heads.level_of(size) {
+                        flush_para(&mut flows, &mut para);
+                        match &mut head {
+                            Some(h) if h.level == level => h.lines.push(text),
+                            Some(_) => {
+                                flush_head(&mut flows, &mut head);
+                                head = Some(HeadAcc {
+                                    level,
+                                    lines: vec![text],
+                                    page: page_index,
+                                    y: line.y,
+                                });
+                            }
+                            None => {
+                                head = Some(HeadAcc {
+                                    level,
+                                    lines: vec![text],
+                                    page: page_index,
+                                    y: line.y,
+                                });
+                            }
+                        }
+                        continue;
+                    }
+                    flush_head(&mut flows, &mut head);
+                    let is_cont = para_continues(&para, size, page_index, line.y, stats);
+                    if is_cont {
+                        para.lines.push(text);
+                    } else {
+                        flush_para(&mut flows, &mut para);
+                        para.lines.push(text);
+                        para.size = Some(size);
+                    }
+                    para.page = Some(page_index);
+                    para.last_y = Some(line.y);
+                }
+            }
+        }
+    }
+    flush_head(&mut flows, &mut head);
+    flush_para(&mut flows, &mut para);
+    flush_code(&mut flows, &mut code);
+    flows
+}
+
+struct HeadAcc {
+    level: u8,
+    lines: Vec<LineText>,
+    page: u32,
+    y: f32,
+}
+
+#[derive(Default)]
+struct ParaAcc {
+    size: Option<f32>,
+    page: Option<u32>,
+    last_y: Option<f32>,
+    lines: Vec<LineText>,
+}
+
+/// 段落延续判定：字号同档，且同页时盒间隙（当前行顶 − 上行基线）
+/// ≤ 0.6×正文；跨页无视觉间隙可用，字号同档即延续。
+fn para_continues(
+    para: &ParaAcc,
+    size: f32,
+    page_index: u32,
+    line_y: f32,
+    stats: &DocStats,
+) -> bool {
+    let size_ok = para.size.is_some_and(|ps| same_bucket(ps, size));
+    let gap_ok = match para.page {
+        Some(p) if p == page_index => para
+            .last_y
+            .is_some_and(|ly| (line_y - size) - ly <= PARA_FACTOR * stats.body_size),
+        _ => true,
+    };
+    size_ok && gap_ok
+}
+
+fn same_bucket(a: f32, b: f32) -> bool {
+    (a * 10.0).round() as i32 == (b * 10.0).round() as i32
+}
+
+fn flush_head(flows: &mut Vec<Flow>, head: &mut Option<HeadAcc>) {
+    let Some(h) = head.take() else { return };
+    flows.push(Flow::Heading {
+        level: h.level,
+        text: super::restore::join_lines(h.lines),
+        page: h.page,
+        y: h.y,
+    });
+}
+
+fn flush_para(flows: &mut Vec<Flow>, para: &mut ParaAcc) {
+    if para.lines.is_empty() {
+        return;
+    }
+    let lines = std::mem::take(&mut para.lines);
+    flows.push(Flow::Para(super::restore::join_lines(lines)));
+    para.size = None;
+    para.last_y = None;
+    para.page = None;
+}
+
+fn flush_code(flows: &mut Vec<Flow>, code: &mut Vec<String>) {
+    if code.is_empty() {
+        return;
+    }
+    let lines = std::mem::take(code);
+    flows.push(Flow::Code(lines.join("\n")));
+}

@@ -18,6 +18,7 @@ use trans_epub_contract::writer::{BuildOutput, BuildReport, BuildStats, Writer};
 use crate::dom::BookDom;
 use crate::frontends::md::MdFrontend;
 use crate::frontends::mdbook::MdbookFrontend;
+use crate::frontends::pdf::PdfFrontend;
 use crate::frontends::web::WebFrontend;
 use crate::pipeline::{AssetResolve, CodeWrap, Fonts, Highlight, LinkRewrite, Pass, PassCtx};
 use crate::reporter::Reporter;
@@ -44,13 +45,14 @@ impl Default for Converter {
 }
 
 impl Converter {
-    /// 默认装配：mdbook → md → web 前端 + 标准 pass 链 + epub3 writer。
+    /// 默认装配：mdbook → md → web → pdf 前端 + 标准 pass 链 + epub3 writer。
     pub fn new() -> Self {
         Self {
             frontends: vec![
                 Box::new(MdbookFrontend),
                 Box::new(MdFrontend),
                 Box::new(WebFrontend),
+                Box::new(PdfFrontend),
             ],
             passes: vec![
                 Box::new(AssetResolve),
@@ -110,7 +112,7 @@ impl Converter {
             .collect::<Vec<_>>();
         let Some((frontend, _)) = matched.first() else {
             return Err(BuildError::Source(
-                "no frontend matched the input (mdbook / loose markdown / crawled pages supported)"
+                "no frontend matched the input (mdbook / loose markdown / static site / pdf supported)"
                     .into(),
             ));
         };
