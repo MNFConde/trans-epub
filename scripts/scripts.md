@@ -11,6 +11,7 @@
 | [cdp-driver.mjs](cdp-driver.mjs) | 最小 CDP 客户端（http 拿 targets + 手写 WebSocket 帧），驱动带 `--remote-debugging-port` 的 Electron 阅读器做真机抽验 | `import { httpGetJson, connect } from "./cdp-driver.mjs"`（2026-10-26 自 tmp 探针按三次法则固化） |
 | [koodo-scan.mjs](koodo-scan.mjs) | Koodo Reader 真机抽验扫描：重启 Koodo → 命令行开书 → 翻页收集章节标题/文本/pre 计数 + 截图 | `node scripts/koodo-scan.mjs <epub绝对路径> <截图前缀> [翻页次数]`（EXE 常量按本机 Koodo 安装位置调整；截图落 tmp/koodo/） |
 | [gen-font-subset.py](gen-font-subset.py) | 再生成内置字体预子集资产（Maple Mono CN v7.9 → 8105 字 + 编程文档字符，改名 TransEpub Mono；OFL-1.1 义务） | `uv run --with fonttools python scripts/gen-font-subset.py --input <MapleMono-CN-Regular.ttf> --hanzi <8105字表.txt> --output crates/trans-epub-core/assets/fonts/TransEpubMono-Regular.subset.ttf`（一次性/再生成，非门禁；溯源见同目录 NOTICE.md） |
+| [gen-pdf-fixtures.py](gen-pdf-fixtures.py) | 再生成 pdf 前端 fixture PDF 语料（fixtures/pdf/ 六书：golden/stress/zh/garbled/cols/scan + multi 负例；reportlab invariant 模式字节确定） | `uv run --with reportlab python scripts/gen-pdf-fixtures.py`（一次性/再生成，非门禁；产物字节已入库钉死，连字与 CJK 字体按平台候选探测） |
 | [check-links.py](check-links.py) | docs/（+cairn/）链接存在性与锚点一致性校验：递归含子域，跳过存档目录与 `{{…}}` 模板令牌 | `python scripts/check-links.py`（文档门禁） |
 | [check-frontmatter.py](check-frontmatter.py) | docs/ frontmatter 必填 4 项（type/status/summary/updated）与 status 枚举校验 | `python scripts/check-frontmatter.py`（文档门禁） |
 | [check-markers.py](check-markers.py) | 方案状态标记校验：行内简记=链接形、块记=小标题+callout 结构 | `python scripts/check-markers.py`（文档门禁） |

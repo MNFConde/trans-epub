@@ -15,8 +15,15 @@ fn deterministic_output() {
 
 #[test]
 fn golden_bytes() {
-    for name in ["flat", "tree", "single", "mdbook"] {
-        let output = convert(name);
+    // (fixture 目录, golden 名)——pdf 样书独占子目录
+    for (fixture, name) in [
+        ("flat", "flat"),
+        ("tree", "tree"),
+        ("single", "single"),
+        ("mdbook", "mdbook"),
+        ("pdf/golden", "pdf"),
+    ] {
+        let output = convert(fixture);
         let golden_path = format!("{GOLDEN}/{name}.epub");
         if std::env::var("UPDATE_GOLDEN").is_ok() {
             std::fs::write(&golden_path, &output.bytes).expect("write golden");

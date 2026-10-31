@@ -1,0 +1,183 @@
+//! pdf 前端行为：书签分章、字号聚类标题、代码块、断词/连字、CJK 空格纪律、
+//! 噪音剔除、XY-cut 阅读顺序、表格降级、扫描版拒绝、probe 识别面
+//!（30-frontends.md「pdf 前端」；阈值口径 10-contracts.md「pdf 前端」）。
+
+use std::sync::Arc;
+
+use trans_epub_contract::config::ResolvedConfig;
+use trans_epub_contract::error::WarningCode;
+use trans_epub_contract::source::Source;
+use trans_epub_contract::testing::MemVfs;
+use trans_epub_core::Converter;
+
+use crate::support::{FIXTURES, try_convert, utf8};
+
+fn pdf_source(dir: &str) -> Source {
+    let vfs = MemVfs::from_dir(format!("{FIXTURES}/{dir}")).expect("fixture dir readable");
+    Source::Vfs(Arc::new(vfs))
+}
+
+fn convert_pdf(dir: &str) -> trans_epub_contract::writer::BuildOutput {
+    try_convert(dir).expect("pdf conversion succeeds")
+}
+
+#[test]
+fn probe_matches_bookmarked_pdf() {
+    let matched = Converter::new().probe(&pdf_source("pdf/golden"), &ResolvedConfig::default());
+    assert_eq!(matched.len(), 1, "只允许 pdf 前端命中: {matched:?}");
+    let (name, outline) = &matched[0];
+    assert_eq!(name, "pdf");
+    assert_eq!(outline.kind, "pdf");
+    // 书签顶层 = 两章；第一章带 h2 子节点
+    assert_eq!(outline.items.len(), 3, "{:?}", outline.items);
+    assert_eq!(outline.items[0].title, "The TransEpub Sample Manual");
+    assert_eq!(outline.items[1].title, "Second Chapter");
+    assert_eq!(outline.items[2].title, "Appendix Reference");
+    assert!(
+        outline.items[0]
+            .children
+            .iter()
+            .any(|c| c.title == "Getting Started"),
+        "{:?}",
+        outline.items[0].children
+    );
+}
+
+#[test]
+fn probe_rejects_multiple_pdfs() {
+    let matched = Converter::new().probe(&pdf_source("pdf/multi"), &ResolvedConfig::default());
+    assert!(matched.is_empty(), "0 或 ≥2 个 .pdf 不认: {matched:?}");
+}
+
+#[test]
+fn bookmarked_pdf_splits_chapters_with_headings() {
+    let output = convert_pdf("pdf/golden");
+    assert_eq!(output.report.stats.chapters, 3, "书签顶层项 = 章");
+
+    let ch1 = utf8("OEBPS/Text/ch00001.xhtml", &output);
+    // 字号聚类标题：h1（20pt）/ h2（14pt）/ h3（11.5pt）
+    assert!(ch1.contains("<h1 id=\""), "{ch1}");
+    assert!(ch1.contains(">Getting Started</h2>"), "{ch1}");
+    assert!(ch1.contains(">Usage</h3>"), "{ch1}");
+    // 代码块（Consolas 等宽聚类）
+    assert!(
+        ch1.contains("<pre><code>let book = trans_epub::convert"),
+        "{ch1}"
+    );
+    // 断词合并（docu-mentation 跨行）与连字规范化（ﬁne → fine）
+    let plain = crate::support::plain_text(&ch1);
+    assert!(plain.contains("documentation"), "{plain}");
+    assert!(plain.contains("Ligatures fine flow affix"), "{plain}");
+    // URI 链接原样保留；GoTo 链接解析为同章锚点
+    assert!(
+        ch1.contains(r#"<a href="https://github.com/MNFConde/trans-epub">"#),
+        "{ch1}"
+    );
+    assert!(
+        ch1.contains(r##"<a href="#getting-started">Getting Started </a>"##),
+        "GoTo 应解析为标题 slug 锚点（链接 quad 含尾随空格）: {ch1}"
+    );
+    // 嵌入图重渲染入 assets
+    assert!(ch1.contains("img-000-000"), "嵌入图应入章节页: {ch1}");
+
+    // 页眉页脚跨页剔除（3 页 ≥ 3 阈值）
+    assert!(
+        !plain.contains("TransEpub Fixture Header"),
+        "页眉应被剔除: {plain}"
+    );
+    assert!(!plain.contains("— 1 —"), "页码应被剔除: {plain}");
+    assert!(
+        output
+            .report
+            .warnings
+            .iter()
+            .any(|w| w.code == WarningCode::PdfNoiseStripped),
+        "{:?}",
+        output.report.warnings
+    );
+}
+
+#[test]
+fn table_area_falls_back_to_screenshot_with_warning() {
+    let output = convert_pdf("pdf/stress");
+    assert!(
+        output
+            .report
+            .warnings
+            .iter()
+            .any(|w| w.code == WarningCode::PdfTableSkipped),
+        "{:?}",
+        output.report.warnings
+    );
+    // 区域截图 + 嵌入图都进章节页（魔数嗅探定 .png 输出名）
+    let ch1 = utf8("OEBPS/Text/ch00001.xhtml", &output);
+    assert!(ch1.contains("img-"), "区域截图应入章节页: {ch1}");
+}
+
+#[test]
+fn zh_book_keeps_cjk_space_discipline() {
+    let output = convert_pdf("pdf/zh");
+    let ch1 = crate::support::plain_text(&utf8("OEBPS/Text/ch00001.xhtml", &output));
+    // CJK 之间不得插入假空格
+    assert!(ch1.contains("中文排版没有词间空格"), "{ch1}");
+    assert!(ch1.contains("不得按西文逻辑插入假空格"), "{ch1}");
+    // 内嵌 CJK 正文原样（第二章：书签分章生效）
+    assert!(
+        output.report.stats.chapters == 2,
+        "{}",
+        output.report.stats.chapters
+    );
+    let ch2 = crate::support::plain_text(&utf8("OEBPS/Text/ch00002.xhtml", &output));
+    assert!(ch2.contains("你好，世界"), "{ch2}");
+    assert!(ch1.contains("let x = 1;"), "{ch1}");
+    // CJK 段落跨行拼接不补空格
+    assert!(!ch1.contains("空格 ，"), "{ch1}");
+}
+
+#[test]
+fn garbled_text_warns_but_does_not_abort() {
+    // 非内嵌 CID 字体（STSong）提取乱码 → 容忍轨 warning，不静默也不中止
+    let output = convert_pdf("pdf/garbled");
+    assert!(
+        output
+            .report
+            .warnings
+            .iter()
+            .any(|w| w.code == WarningCode::PdfGarbledText),
+        "{:?}",
+        output.report.warnings
+    );
+}
+
+#[test]
+fn image_only_pdf_is_rejected_as_scanned() {
+    let err = try_convert("pdf/scan").expect_err("扫描版必须走致命轨");
+    let msg = err.to_string();
+    assert!(msg.contains("扫描版"), "{msg}");
+}
+
+#[test]
+fn xy_cut_orders_columns_left_before_right() {
+    let output = convert_pdf("pdf/cols");
+    let ch1 = crate::support::plain_text(&utf8("OEBPS/Text/ch00001.xhtml", &output));
+    let left_last = ch1
+        .rfind("Left column item 2")
+        .expect("left column text present");
+    let right_first = ch1
+        .find("Right column item 1.")
+        .expect("right column text present");
+    assert!(
+        left_last < right_first,
+        "XY-cut 应左栏整体先于右栏（左栏尾 {left_last} vs 右栏首 {right_first}）"
+    );
+}
+
+#[test]
+fn extracted_images_become_sniffed_assets() {
+    let output = convert_pdf("pdf/golden");
+    let manifest = utf8("OEBPS/content.opf", &output);
+    assert!(
+        manifest.contains("media-type=\"image/png\""),
+        "嵌入图应经魔数嗅探注册为 png: {manifest}"
+    );
+}
