@@ -353,3 +353,64 @@ fn flush_code(flows: &mut Vec<Flow>, code: &mut Vec<String>) {
     let lines = std::mem::take(code);
     flows.push(Flow::Code(lines.join("\n")));
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::{RawChar, RawLine, RawPage};
+    use super::*;
+
+    fn line(y: f32, size: f32, text: &str) -> RawLine {
+        let mut x = 10.0;
+        let chars = text
+            .chars()
+            .map(|ch| {
+                let c = RawChar {
+                    ch,
+                    x,
+                    w: 5.0,
+                    size,
+                    mono: false,
+                    link: None,
+                };
+                x += 5.0;
+                c
+            })
+            .collect();
+        RawLine { y, chars }
+    }
+
+    #[test]
+    fn consecutive_same_level_headings_merge_into_one() {
+        let page = RawPage {
+            width: 500.0,
+            height: 800.0,
+            lines: vec![
+                line(100.0, 20.0, "Multi"),
+                line(124.0, 20.0, "line title"),
+                line(220.0, 10.5, "Body text stays a paragraph."),
+            ],
+            images: vec![],
+            links: vec![],
+        };
+        let pages = vec![page];
+        let stats = doc_stats(&pages);
+        let heads = HeadLevels::collect(&pages, &stats);
+        let slices = vec![(
+            0u32,
+            PageSlice {
+                lines: pages[0].lines.iter().collect(),
+                images: vec![],
+            },
+        )];
+
+        let flows = flows_of_chapter(&slices, &stats, &heads);
+        let heading = flows.iter().find_map(|f| match f {
+            Flow::Heading { level, text, .. } => Some((*level, text.text.clone())),
+            _ => None,
+        });
+        let heading =
+            heading.unwrap_or_else(|| panic!("应产出合并后的标题，实际 {} 个 flow", flows.len()));
+        assert_eq!(heading.0, 1, "20pt 唯一候选字号 → h1");
+        assert_eq!(heading.1, "Multi line title", "同级标题行以空格合并");
+    }
+}

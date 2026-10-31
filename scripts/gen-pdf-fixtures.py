@@ -13,6 +13,7 @@
 - zh.pdf       CJK 无空格纪律 + CJK 代码块
 - cols.pdf     双栏页（XY-cut 阅读顺序）
 - scan.pdf     纯图扫描样（4 页——页眉先被噪音剔除，正文字符归零 → 致命轨）
+- nobm.pdf     无书签样书（只有正文段落）——空 outline 单章回退用
 - 额外拷贝 golden.pdf 两份到 multi/ ——probe 的"恰好一个 .pdf 才命中"负例
 
 字体：连字样张需 TTF 含 U+FB01/FB02；候选按 Windows/Linux 常见路径探测。
@@ -256,6 +257,19 @@ def build_scan():
     doc.build(story)
 
 
+def build_nobm():
+    # 无书签样书：只有正文段落（afterFlowable 只对 h1/h2/h3 出书签），
+    # outline 为空 → build_ranges_and_toc 单章回退的行为测试用
+    doc = BookDoc("nobm.pdf")
+    story = [
+        Paragraph("This sample has no outline entries at all, so the converter "
+                  "must fall back to a single chapter titled after the file stem.", BODY),
+        Paragraph("A second paragraph pads the page so extraction has stable "
+                  "content to reflow into the fallback chapter.", BODY),
+    ]
+    doc.build(story)
+
+
 if __name__ == "__main__":
     os.makedirs(OUT, exist_ok=True)
     import tempfile
@@ -270,6 +284,7 @@ if __name__ == "__main__":
     build_garbled()
     build_cols()
     build_scan()
+    build_nobm()
     multi = os.path.join(OUT, "multi")
     os.makedirs(multi, exist_ok=True)
     shutil.copy(os.path.join(OUT, "golden", "golden.pdf"), os.path.join(multi, "a.pdf"))

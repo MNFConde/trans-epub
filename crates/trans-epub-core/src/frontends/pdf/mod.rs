@@ -741,3 +741,73 @@ fn stem_of(rel: &RelPath) -> String {
         None => name.to_string(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use trans_epub_contract::progress::NoProgress;
+
+    fn fixture_doc() -> mupdf::Document {
+        let bytes = include_bytes!("../../../tests/fixtures/pdf/golden/golden.pdf");
+        open_doc(bytes).expect("golden fixture opens")
+    }
+
+    #[test]
+    fn report_failed_pages_warns_per_page_and_fails_when_all_lost() {
+        let doc = fixture_doc();
+        assert_eq!(doc.page_count().unwrap_or(0), 3, "夹具 3 页");
+        let key = SourceKey::Path(RelPath::new("golden.pdf").expect("valid rel path"));
+
+        let mut warnings = Vec::new();
+        {
+            let mut rep = reporter::Reporter::new(&mut warnings, &NoProgress);
+            report_failed_pages(&[0, 2], &doc, &key, &mut rep).expect("部分页失败应容忍");
+        }
+        assert_eq!(warnings.len(), 2, "逐页告警: {warnings:?}");
+        assert_eq!(warnings[0].code, WarningCode::PageExtractFailed);
+        assert!(
+            warnings[0].message.contains("第 1 页"),
+            "{}",
+            warnings[0].message
+        );
+        assert!(
+            warnings[1].message.contains("第 3 页"),
+            "{}",
+            warnings[1].message
+        );
+
+        let mut warnings = Vec::new();
+        let mut rep = reporter::Reporter::new(&mut warnings, &NoProgress);
+        let err =
+            report_failed_pages(&[0, 1, 2], &doc, &key, &mut rep).expect_err("全部页失败应致命");
+        assert!(err.to_string().contains("全部失败"), "{err}");
+    }
+
+    #[test]
+    fn inline_html_keeps_text_and_counts_degraded_when_link_unresolved() {
+        let mut degraded = 0usize;
+        let html = inline_html(
+            "see here now",
+            &[(4, 8, 7)],
+            &|_: u32| -> Option<String> { None },
+            &mut degraded,
+        );
+        assert_eq!(html, "see here now", "解析失败的链接降级为纯文本: {html}");
+        assert_eq!(degraded, 1);
+    }
+
+    #[test]
+    fn inline_html_skips_malformed_spans_defensively() {
+        let mut degraded = 0usize;
+        // (10,12) 越界、(2,1) 逆序、(0,2) 落在已消费区——构造上不应出现的跨度
+        // 防御性跳过；(4,6) 有效且解析成锚点
+        let html = inline_html(
+            "abcdef",
+            &[(10, 12, 0), (2, 1, 1), (4, 6, 4), (0, 2, 3)],
+            &|_: u32| -> Option<String> { Some("#x".to_string()) },
+            &mut degraded,
+        );
+        assert_eq!(html, r##"abcd<a href="#x">ef</a>"##, "{html}");
+        assert_eq!(degraded, 0);
+    }
+}

@@ -157,6 +157,15 @@ fn image_only_pdf_is_rejected_as_scanned() {
 }
 
 #[test]
+fn bookmarkless_pdf_falls_back_to_single_chapter() {
+    // 无书签 PDF：outline 为空 → 退化为以文件名命题的单章
+    let output = convert_pdf("pdf/nobm");
+    assert_eq!(output.report.stats.chapters, 1, "空 outline 应回退单章");
+    let ch1 = crate::support::plain_text(&utf8("OEBPS/Text/ch00001.xhtml", &output));
+    assert!(ch1.contains("no outline entries at all"), "{ch1}");
+}
+
+#[test]
 fn xy_cut_orders_columns_left_before_right() {
     let output = convert_pdf("pdf/cols");
     let ch1 = crate::support::plain_text(&utf8("OEBPS/Text/ch00001.xhtml", &output));
