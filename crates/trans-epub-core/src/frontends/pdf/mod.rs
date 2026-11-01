@@ -461,22 +461,34 @@ fn chapter_html(
     emit_html(&flows, &slugs, img_srcs, &resolver, degraded)
 }
 
-/// 元数据装配：语言链与 md 前端同口径（配置非空值优先，缺省 "en"）。
+/// 元数据装配（10-contracts「元数据优先级」，pdf 特有反序）：title/作者/
+/// 描述取配置非空值优先，回落 pdf 内嵌元数据（reportlab 类占位串
+/// `"(anonymous)"`/`"(unspecified)"` 不透传），题最终回落 stem；
+/// 语言链与 md 前端同口径（配置非空值优先，缺省 "en"）。
 fn fill_meta(book: &mut BookDraft, doc: &mupdf::Document, stem: &str, config: &ResolvedConfig) {
-    book.meta.title = doc_title(doc, stem);
+    book.meta.title = config
+        .book
+        .title
+        .clone()
+        .filter(|t| !t.is_empty())
+        .unwrap_or_else(|| doc_title(doc, stem));
     book.meta.language = config
         .book
         .language
         .clone()
         .filter(|l| !l.is_empty())
         .unwrap_or_else(|| "en".to_string());
-    if let Ok(author) = doc.metadata(mupdf::document::MetadataName::Author) {
-        if !author.is_empty() {
+    if !config.book.authors.is_empty() {
+        book.meta.authors = config.book.authors.clone();
+    } else if let Ok(author) = doc.metadata(mupdf::document::MetadataName::Author) {
+        if !author.is_empty() && author != "(anonymous)" {
             book.meta.authors = vec![author];
         }
     }
-    if let Ok(subject) = doc.metadata(mupdf::document::MetadataName::Subject) {
-        if !subject.is_empty() && subject != "(anonymous)" {
+    if let Some(d) = config.book.description.clone().filter(|d| !d.is_empty()) {
+        book.meta.description = Some(d);
+    } else if let Ok(subject) = doc.metadata(mupdf::document::MetadataName::Subject) {
+        if !subject.is_empty() && subject != "(anonymous)" && subject != "(unspecified)" {
             book.meta.description = Some(subject);
         }
     }

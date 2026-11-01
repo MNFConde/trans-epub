@@ -10,7 +10,7 @@ use trans_epub_contract::source::Source;
 use trans_epub_contract::testing::MemVfs;
 use trans_epub_core::Converter;
 
-use crate::support::{FIXTURES, try_convert, utf8};
+use crate::support::{FIXTURES, convert_config, try_convert, utf8};
 
 fn pdf_source(dir: &str) -> Source {
     let vfs = MemVfs::from_dir(format!("{FIXTURES}/{dir}")).expect("fixture dir readable");
@@ -163,6 +163,29 @@ fn bookmarkless_pdf_falls_back_to_single_chapter() {
     assert_eq!(output.report.stats.chapters, 1, "空 outline 应回退单章");
     let ch1 = crate::support::plain_text(&utf8("OEBPS/Text/ch00001.xhtml", &output));
     assert!(ch1.contains("no outline entries at all"), "{ch1}");
+}
+
+#[test]
+fn config_metadata_wins_over_embedded_pdf_metadata() {
+    // pdf 特有优先级（10-contracts「元数据优先级」）：配置非空 > 内嵌元数据 > stem
+    let mut config = ResolvedConfig::default();
+    config.book.title = Some("配置书名优先".into());
+    config.book.authors = vec!["配置作者".into()];
+    config.book.description = Some("配置描述".into());
+    let opf = utf8("OEBPS/content.opf", &convert_config("pdf/nobm", config));
+    assert!(opf.contains("<dc:title>配置书名优先</dc:title>"), "{opf}");
+    assert!(opf.contains("<dc:creator>配置作者</dc:creator>"), "{opf}");
+    assert!(opf.contains("<dc:description>配置描述</dc:description>"), "{opf}");
+}
+
+#[test]
+fn metadata_fallback_skips_reportlab_placeholders() {
+    // 回落链：nobm 内嵌 title/author/subject 全是 reportlab 占位串 →
+    // title 落文件名 stem，占位 author/subject 不得透传进 OPF
+    let opf = utf8("OEBPS/content.opf", &convert_pdf("pdf/nobm"));
+    assert!(opf.contains("<dc:title>nobm</dc:title>"), "{opf}");
+    assert!(!opf.contains("(anonymous)"), "{opf}");
+    assert!(!opf.contains("(unspecified)"), "{opf}");
 }
 
 #[test]
