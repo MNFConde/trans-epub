@@ -2,7 +2,7 @@
 //! 粗网格掩码差分的连通域——表格（横竖长直线多）截图 + 放弃语义重建，
 //! 其余判矢量插图截图。嵌入位图不在差分面（由 extract 走自己的出口）。
 
-use super::{RawPage, extract::render_png};
+use super::{RawChar, RawPage, extract::render_png};
 
 /// 对一页发现图形区域并渲染 PNG（失败的区域跳过，不留半成品）。
 pub(crate) fn detect_page(page: &RawPage, pixmap: &mupdf::Pixmap) -> Vec<Region> {
@@ -40,8 +40,26 @@ pub(crate) fn detect_page(page: &RawPage, pixmap: &mupdf::Pixmap) -> Vec<Region>
     regions
 }
 
+/// 字符框（掩膜与字符覆盖共用口径）：x..x+w、y-0.88×size..y+0.25×size。
+/// 上沿 0.88 盖住 CJK 字形上沿（~0.86×size）——0.8 时代每行 CJK 顶部
+/// 泄 ~0.7pt 墨迹、8pt 整格被画，与相邻表格线/题注桥接（OSTEP 题注
+/// 截半入图、Go C 形组件的根因，2026-11-02 修正）。
+fn char_box(line_y: f32, c: &RawChar) -> (f32, f32, f32, f32) {
+    (
+        c.x,
+        line_y - TOP_FACTOR * c.size,
+        c.x + c.w,
+        line_y + BOTTOM_FACTOR * c.size,
+    )
+}
+
+/// 字符框上沿系数（×字号）：≥ CJK 字形上沿 ~0.86。
+const TOP_FACTOR: f32 = 0.88;
+/// 字符框下沿系数（×字号）：Latin 下伸部 ~0.2，留 0.05 余量。
+const BOTTOM_FACTOR: f32 = 0.25;
+
 /// 字符框与区域的面积交叠占比（纯函数）：Σ(char∩rect) / rect 面积。
-/// 字符框口径与 [`text_image_mask`] 一致（y-0.8×size .. y+0.25×size）。
+/// 字符框口径与 [`text_image_mask`] 一致（经 [`char_box`]）。
 fn char_coverage(rect: (f32, f32, f32, f32), page: &RawPage) -> f32 {
     let area = (rect.2 - rect.0) * (rect.3 - rect.1);
     if area <= 0.0 {
@@ -50,8 +68,9 @@ fn char_coverage(rect: (f32, f32, f32, f32), page: &RawPage) -> f32 {
     let mut sum = 0.0f32;
     for line in &page.lines {
         for c in &line.chars {
-            let w = (c.x + c.w).min(rect.2) - c.x.max(rect.0);
-            let h = (line.y + 0.25 * c.size).min(rect.3) - (line.y - 0.8 * c.size).max(rect.1);
+            let b = char_box(line.y, c);
+            let w = b.2.min(rect.2) - b.0.max(rect.0);
+            let h = b.3.min(rect.3) - b.1.max(rect.1);
             if w > 0.0 && h > 0.0 {
                 sum += w * h;
             }
@@ -199,15 +218,7 @@ fn text_image_mask(page: &RawPage, pw: usize, ph: usize, sx: f32, sy: f32) -> Ve
     };
     for line in &page.lines {
         for c in &line.chars {
-            mark_pt(
-                &mut masked,
-                (
-                    c.x,
-                    line.y - 0.8 * c.size,
-                    c.x + c.w,
-                    line.y + 0.25 * c.size,
-                ),
-            );
+            mark_pt(&mut masked, char_box(line.y, c));
         }
     }
     for img in &page.images {
@@ -552,7 +563,7 @@ mod tests {
 
     #[test]
     fn text_image_mask_covers_glyph_box_and_excludes_region_images() {
-        // 字符框 = (x, y-0.8×size, x+w, y+0.25×size)，px 边界 floor/ceil
+        // 字符框 = (x, y-0.88×size, x+w, y+0.25×size)（char_box），px 边界 floor/ceil
         let line = RawLine {
             y: 100.0,
             chars: vec![RawChar {
@@ -590,8 +601,8 @@ mod tests {
             links: vec![],
         };
         let masked = text_image_mask(&page, 100, 200, 1.0, 1.0);
-        // 上沿：100 - 0.8×10.4 = 91.68 → floor 91（变异 0.7 即失守）
-        assert!(masked[91 * 100 + 12], "字符框上沿应掩");
+        // 上沿：100 - 0.88×10.4 = 90.848 → floor 90（变异 0.8 即失守）
+        assert!(masked[90 * 100 + 12], "字符框上沿应掩");
         // 下沿：100 + 0.25×10.4 = 102.6 → ceil 103，行 103 不掩（变异 0.25→0.3 即失守）
         assert!(masked[102 * 100 + 14], "字符框下沿内应掩");
         assert!(!masked[103 * 100 + 12], "框外一行不应掩");
@@ -600,6 +611,40 @@ mod tests {
         // 嵌入图（region=false）掩、区域截图（region=true）不掩
         assert!(masked[155 * 100 + 55], "嵌入图应掩");
         assert!(!masked[155 * 100 + 75], "区域截图不掩（差分面要看见它）");
+    }
+
+    #[test]
+    fn char_box_top_covers_cjk_glyph_ascender() {
+        // CJK 字形上沿 ~0.86×size：字符框上沿必须 ≥0.88×size——0.8 时代
+        // 每行 CJK 顶部泄 ~0.7pt 墨迹、8pt 整格被画，与相邻表格线/题注
+        // 桥接合并（OSTEP 题注截半入图、Go C 形组件的根因，2026-11-02）
+        let c = RawChar {
+            ch: '字',
+            x: 10.0,
+            w: 12.0,
+            size: 12.0,
+            mono: false,
+            link: None,
+        };
+        let (x0, y0, x1, y1) = char_box(100.0, &c);
+        assert_eq!((x0, x1), (10.0, 22.0));
+        assert!((y0 - (100.0 - 0.88 * 12.0)).abs() < 1e-5, "上沿 {y0}");
+        assert!((y1 - (100.0 + 0.25 * 12.0)).abs() < 1e-5, "下沿 {y1}");
+        // 像素面：size 12 时旧上沿 90.4（floor 90），行 89 不掩——
+        // 0.88 上沿 89.44（floor 89），行 89 必须已掩
+        let line = RawLine {
+            y: 100.0,
+            chars: vec![c],
+        };
+        let page = RawPage {
+            width: 100.0,
+            height: 200.0,
+            lines: vec![line],
+            images: vec![],
+            links: vec![],
+        };
+        let masked = text_image_mask(&page, 100, 200, 1.0, 1.0);
+        assert!(masked[89 * 100 + 12], "字形上沿带（y=89）应已掩");
     }
 
     #[test]
@@ -798,8 +843,8 @@ mod tests {
 
     #[test]
     fn char_coverage_sums_char_rect_intersection() {
-        // 字符框 = (x, y-0.8×size, x+w, y+0.25×size)：x 0..50、y 20..125，
-        // 与区域 (0,0,100,100) 交叠 50×80 → 4000/10000 = 0.4
+        // 字符框 = (x, y-0.88×size, x+w, y+0.25×size)：x 0..50、y 12..125，
+        // 与区域 (0,0,100,100) 交叠 50×88 → 4400/10000 = 0.44
         let line = RawLine {
             y: 100.0,
             chars: vec![RawChar {
@@ -819,7 +864,7 @@ mod tests {
             links: vec![],
         };
         let cov = char_coverage((0.0, 0.0, 100.0, 100.0), &page);
-        assert!((cov - 0.4).abs() < 1e-6, "{cov}");
+        assert!((cov - 0.44).abs() < 1e-6, "{cov}");
         assert_eq!(
             char_coverage((200.0, 0.0, 300.0, 100.0), &page),
             0.0,
@@ -858,10 +903,10 @@ mod tests {
             images: vec![],
             links: vec![],
         };
-        // 字符框 (40,92,60,102.5) 与右邻区域 (60,0,100,100) 恰贴边 → 0
+        // 字符框 (40,91.2,60,102.5) 与右邻区域 (60,0,100,100) 恰贴边 → 0
         assert_eq!(char_coverage((60.0, 0.0, 100.0, 100.0), &page), 0.0);
-        // 完全包含：交叠 20×10.5=210 / 区域 40×40=1600
+        // 完全包含：交叠 20×11.3=226 / 区域 40×40=1600
         let cov = char_coverage((30.0, 80.0, 70.0, 120.0), &page);
-        assert!((cov - 210.0 / 1600.0).abs() < 1e-6, "{cov}");
+        assert!((cov - 226.0 / 1600.0).abs() < 1e-6, "{cov}");
     }
 }
