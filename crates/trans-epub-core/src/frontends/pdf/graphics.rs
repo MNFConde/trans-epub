@@ -4,6 +4,62 @@
 
 use super::{RawPage, extract::render_png};
 
+/// 对一页发现图形区域并渲染 PNG（失败的区域跳过，不留半成品）。
+pub(crate) fn detect_page(page: &RawPage, pixmap: &mupdf::Pixmap) -> Vec<Region> {
+    let grid = diff_grid(page, pixmap);
+    let mut regions = Vec::new();
+    for ((x0, y0, x1, y1), light_frac, painted_frac) in components(&grid) {
+        let w_pt = (x1 - x0) as f32 * CELL;
+        let h_pt = (y1 - y0) as f32 * CELL;
+        if w_pt < MIN_SIDE || h_pt < MIN_SIDE {
+            continue;
+        }
+        if w_pt > MAX_COVER * page.width && h_pt > MAX_COVER * page.height {
+            continue; // 整页背景
+        }
+        let kind = classify(&grid, x0, y0, x1, y1);
+        let rect = (
+            x0 as f32 * CELL,
+            y0 as f32 * CELL,
+            x1 as f32 * CELL,
+            y1 as f32 * CELL,
+        );
+        let char_cov = char_coverage(rect, page);
+        match crop_png(pixmap, rect) {
+            Ok(png) => regions.push(Region {
+                rect,
+                kind,
+                png,
+                light_frac,
+                painted_frac,
+                char_cov,
+            }),
+            Err(_) => continue,
+        }
+    }
+    regions
+}
+
+/// 字符框与区域的面积交叠占比（纯函数）：Σ(char∩rect) / rect 面积。
+/// 字符框口径与 [`text_image_mask`] 一致（y-0.8×size .. y+0.25×size）。
+fn char_coverage(rect: (f32, f32, f32, f32), page: &RawPage) -> f32 {
+    let area = (rect.2 - rect.0) * (rect.3 - rect.1);
+    if area <= 0.0 {
+        return 0.0;
+    }
+    let mut sum = 0.0f32;
+    for line in &page.lines {
+        for c in &line.chars {
+            let w = (c.x + c.w).min(rect.2) - c.x.max(rect.0);
+            let h = (line.y + 0.25 * c.size).min(rect.3) - (line.y - 0.8 * c.size).max(rect.1);
+            if w > 0.0 && h > 0.0 {
+                sum += w * h;
+            }
+        }
+    }
+    sum / area
+}
+
 /// 分析网格：8pt 见方。
 const CELL: f32 = 8.0;
 /// 非白判定：任一通道 < 250。
@@ -18,6 +74,16 @@ const LINE_RUN: f32 = 0.7;
 const RENDER_SCALE: f32 = 2.0;
 /// 浅底装饰判据：组件全部 painted 格子的主导亮度带 ≥ 6（≥192/255）。
 const LIGHT_BAND: u8 = 6;
+/// 浅底占比判据：painted 格中浅带占比 ≥ 0.9 → 纯浅底（水印/底纹）。
+/// 原"全部格子"口径被 1px 描边击穿（Go 类空壳框以深描边拉低最小带逃逸）。
+const LIGHT_FRAC: f32 = 0.9;
+/// 实心判据：bbox 内 painted 格占比 ≥ 0.85（底纹框整块填实；骨架表格远低）。
+const SOLID_FRAC: f32 = 0.85;
+/// 文字框判据：字符框面积覆盖 ≥ 0.35（框内是正文而非图表标签）。
+const TEXT_COV: f32 = 0.35;
+/// 空壳判据：字符覆盖 ≤ 0.1 且浅带占比 ≥ 0.75（描边空底色框，壳内无文字）。
+const SHELL_COV: f32 = 0.10;
+const SHELL_LIGHT: f32 = 0.75;
 
 #[derive(Debug)]
 pub(crate) enum RegionKind {
@@ -29,8 +95,12 @@ pub(crate) struct Region {
     pub rect: (f32, f32, f32, f32),
     pub kind: RegionKind,
     pub png: Vec<u8>,
-    /// 组件内 painted 格子主导亮度带的最小值（0-7）——装饰判据输入。
-    pub min_band: u8,
+    /// painted 格中主导亮度带 ≥ [`LIGHT_BAND`] 的占比（0-1）——浅底判据输入。
+    pub light_frac: f32,
+    /// bbox 内 painted 格占比（0-1）——实心判据输入。
+    pub painted_frac: f32,
+    /// 字符框面积 ∩ 区域 / 区域面积——实心文字框判据输入。
+    pub char_cov: f32,
 }
 
 struct Grid {
@@ -47,39 +117,6 @@ impl Grid {
     fn get(&self, x: usize, y: usize) -> bool {
         self.cells[y * self.w + x]
     }
-}
-
-/// 对一页发现图形区域并渲染 PNG（失败的区域跳过，不留半成品）。
-pub(crate) fn detect_page(page: &RawPage, pixmap: &mupdf::Pixmap) -> Vec<Region> {
-    let grid = diff_grid(page, pixmap);
-    let mut regions = Vec::new();
-    for ((x0, y0, x1, y1), min_band) in components(&grid) {
-        let w_pt = (x1 - x0) as f32 * CELL;
-        let h_pt = (y1 - y0) as f32 * CELL;
-        if w_pt < MIN_SIDE || h_pt < MIN_SIDE {
-            continue;
-        }
-        if w_pt > MAX_COVER * page.width && h_pt > MAX_COVER * page.height {
-            continue; // 整页背景
-        }
-        let kind = classify(&grid, x0, y0, x1, y1);
-        let rect = (
-            x0 as f32 * CELL,
-            y0 as f32 * CELL,
-            x1 as f32 * CELL,
-            y1 as f32 * CELL,
-        );
-        match crop_png(pixmap, rect) {
-            Ok(png) => regions.push(Region {
-                rect,
-                kind,
-                png,
-                min_band,
-            }),
-            Err(_) => continue,
-        }
-    }
-    regions
 }
 
 /// 差分网格：paint = 非白像素，text/image 逐像素掩掉。
@@ -176,9 +213,9 @@ fn text_image_mask(page: &RawPage, pw: usize, ph: usize, sx: f32, sy: f32) -> Ve
     masked
 }
 
-/// 4 邻连通域，行主序扫描 + 定长队列——确定性。返回（格子 bbox, 组件
-/// 内主导亮度带最小值）。
-fn components(grid: &Grid) -> Vec<((usize, usize, usize, usize), u8)> {
+/// 4 邻连通域，行主序扫描 + 定长队列——确定性。返回（格子 bbox,
+/// 浅带占比 light_frac, bbox 内 painted 占比 painted_frac）。
+fn components(grid: &Grid) -> Vec<((usize, usize, usize, usize), f32, f32)> {
     let mut seen = vec![false; grid.cells.len()];
     let mut out = Vec::new();
     for start in 0..grid.cells.len() {
@@ -188,7 +225,8 @@ fn components(grid: &Grid) -> Vec<((usize, usize, usize, usize), u8)> {
         let mut queue = vec![start];
         seen[start] = true;
         let (mut minx, mut miny, mut maxx, mut maxy) = (usize::MAX, usize::MAX, 0, 0);
-        let mut min_band = 8u8;
+        let mut light = 0u32;
+        let mut painted = 0u32;
         let mut head = 0;
         while head < queue.len() {
             let idx = queue[head];
@@ -198,7 +236,10 @@ fn components(grid: &Grid) -> Vec<((usize, usize, usize, usize), u8)> {
             miny = miny.min(cy);
             maxx = maxx.max(cx);
             maxy = maxy.max(cy);
-            min_band = min_band.min(grid.band[idx]);
+            painted += 1;
+            if grid.band[idx] >= LIGHT_BAND {
+                light += 1;
+            }
             for (nx, ny) in [
                 (cx.wrapping_sub(1), cy),
                 (cx + 1, cy),
@@ -214,7 +255,10 @@ fn components(grid: &Grid) -> Vec<((usize, usize, usize, usize), u8)> {
                 }
             }
         }
-        out.push(((minx, miny, maxx + 1, maxy + 1), min_band));
+        let bbox_cells = ((maxx + 1 - minx) * (maxy + 1 - miny)) as f32;
+        let light_frac = light as f32 / painted as f32;
+        let painted_frac = painted as f32 / bbox_cells.max(1.0);
+        out.push(((minx, miny, maxx + 1, maxy + 1), light_frac, painted_frac));
     }
     out
 }
@@ -277,10 +321,14 @@ fn repeat_threshold(page_count: usize) -> u32 {
     std::cmp::max(3, (page_count * 6).div_ceil(10) as u32)
 }
 
-/// 装饰过滤（纯函数，10-contracts「图形区域装饰过滤」）：组件全部 painted
-/// 格子主导带 ≥ [`LIGHT_BAND`]（浅底纹/浅水印）或规范化矩形跨页出现
-/// ≥ max(3, 60% 页数)（页花饰/每页同位水印，含深色）→ 判装饰剔除，
-/// 不截图。返回（保留区域按页, 剔除总数）。
+/// 装饰过滤（纯函数，10-contracts「图形区域装饰过滤」）：命中任一判装饰
+/// 剔除，不截图——①浅底：painted 格中浅带（≥[`LIGHT_BAND`]）占比
+/// ≥ [`LIGHT_FRAC`]（浅底纹/浅水印/极浅空壳）；②实心文字框：bbox 内
+/// painted 占比 ≥ [`SOLID_FRAC`] 且字符覆盖 ≥ [`TEXT_COV`]（框内真文字
+/// 已提取进正文，截图只会图文双份）；③空壳：painted ≥ [`SOLID_FRAC`]
+/// 且字符覆盖 ≤ [`SHELL_COV`] 且浅带占比 ≥ [`SHELL_LIGHT`]（描边空底色
+/// 框）；④规范化矩形跨页出现 ≥ max(3, 60% 页数)（页花饰/同位水印，含
+/// 深色）。返回（保留区域按页, 剔除总数）。
 pub(crate) fn filter_decor(
     page_regions: Vec<Vec<Region>>,
     page_count: usize,
@@ -298,7 +346,12 @@ pub(crate) fn filter_decor(
         .map(|regs| {
             regs.into_iter()
                 .filter(|r| {
-                    let decor = r.min_band >= LIGHT_BAND || counts[&decor_key(r.rect)] >= threshold;
+                    let decor = r.light_frac >= LIGHT_FRAC
+                        || (r.painted_frac >= SOLID_FRAC && r.char_cov >= TEXT_COV)
+                        || (r.painted_frac >= SOLID_FRAC
+                            && r.char_cov <= SHELL_COV
+                            && r.light_frac >= SHELL_LIGHT)
+                        || counts[&decor_key(r.rect)] >= threshold;
                     if decor {
                         skipped += 1;
                     }
@@ -365,12 +418,31 @@ mod tests {
     use super::super::{RawChar, RawImage, RawLine};
     use super::*;
 
-    fn region(rect: (f32, f32, f32, f32), min_band: u8) -> Region {
+    /// 缺省 painted=1.0 / char_cov=0.0 的区域（深色单发判据测试用）。
+    fn region(rect: (f32, f32, f32, f32), light_frac: f32) -> Region {
         Region {
             rect,
             kind: RegionKind::Vector,
             png: vec![],
-            min_band,
+            light_frac,
+            painted_frac: 1.0,
+            char_cov: 0.0,
+        }
+    }
+
+    fn region_full(
+        rect: (f32, f32, f32, f32),
+        light: f32,
+        painted: f32,
+        char_cov: f32,
+    ) -> Region {
+        Region {
+            rect,
+            kind: RegionKind::Vector,
+            png: vec![],
+            light_frac: light,
+            painted_frac: painted,
+            char_cov,
         }
     }
 
@@ -385,14 +457,14 @@ mod tests {
         // 6 页：页 0/1 浅底摘要框（亮度判据）；页 2-5 同位深色水印（重复判据，
         // 阈值 max(3, ceil(6×0.6))=4）；页 5 另有深色单发插图 → 保留
         let pages = vec![
-            vec![region((100.0, 100.0, 300.0, 140.0), 7)],
-            vec![region((100.0, 100.0, 300.0, 140.0), 7)],
-            vec![region((40.0, 40.0, 64.0, 64.0), 1)],
-            vec![region((40.0, 40.0, 64.0, 64.0), 1)],
-            vec![region((40.0, 40.0, 64.0, 64.0), 1)],
+            vec![region((100.0, 100.0, 300.0, 140.0), 1.0)],
+            vec![region((100.0, 100.0, 300.0, 140.0), 1.0)],
+            vec![region((40.0, 40.0, 64.0, 64.0), 0.0)],
+            vec![region((40.0, 40.0, 64.0, 64.0), 0.0)],
+            vec![region((40.0, 40.0, 64.0, 64.0), 0.0)],
             vec![
-                region((40.0, 40.0, 64.0, 64.0), 1),
-                region((200.0, 500.0, 260.0, 560.0), 2),
+                region((40.0, 40.0, 64.0, 64.0), 0.0),
+                region((200.0, 500.0, 260.0, 560.0), 0.0),
             ],
         ];
         let (kept, skipped) = filter_decor(pages, 6);
@@ -406,9 +478,9 @@ mod tests {
     fn dark_unique_region_survives_below_repeat_threshold() {
         // 3 页各一处深色区域：阈值 max(3, 2)=3，各只出现 1 次 → 全保留
         let pages = vec![
-            vec![region((10.0, 10.0, 50.0, 50.0), 0)],
-            vec![region((60.0, 10.0, 100.0, 50.0), 0)],
-            vec![region((110.0, 10.0, 150.0, 50.0), 0)],
+            vec![region((10.0, 10.0, 50.0, 50.0), 0.0)],
+            vec![region((60.0, 10.0, 100.0, 50.0), 0.0)],
+            vec![region((110.0, 10.0, 150.0, 50.0), 0.0)],
         ];
         let (kept, skipped) = filter_decor(pages, 3);
         assert_eq!(skipped, 0);
@@ -422,7 +494,7 @@ mod tests {
             .map(|i| {
                 vec![region(
                     (30.0 + i as f32 * 40.0, 700.0, 60.0 + i as f32 * 40.0, 730.0),
-                    7,
+                    1.0,
                 )]
             })
             .collect();
@@ -528,18 +600,31 @@ mod tests {
     }
 
     #[test]
-    fn components_split_on_diagonal_and_track_min_band() {
+    fn components_split_on_diagonal_and_track_fracs() {
         // (0,0)(1,0) 一片、(3,0)(3,1) 一片：(0,0) 与 (1,1) 对角不连通
         let g = grid(5, 4, &[(0, 0, 7), (1, 0, 3), (3, 0, 5), (3, 1, 5)]);
         let comps = components(&g);
         assert_eq!(comps.len(), 2, "4 邻连通：对角不相连: {comps:?}");
         assert_eq!(comps[0].0, (0, 0, 2, 1), "bbox 右下开区间");
-        assert_eq!(comps[0].1, 3, "组件内主导带取最小");
+        assert!((comps[0].1 - 0.5).abs() < 1e-6, "2 格中 band7 一格浅带: {}", comps[0].1);
+        assert!((comps[0].2 - 1.0).abs() < 1e-6, "bbox 全 painted");
         assert_eq!(comps[1].0, (3, 0, 4, 2));
-        // 上下相邻即连通
-        let g2 = grid(3, 3, &[(1, 0, 7), (1, 1, 7), (1, 2, 7)]);
-        assert_eq!(components(&g2).len(), 1);
-        assert_eq!(components(&g2)[0].0, (1, 0, 2, 3));
+        assert!((comps[1].1 - 0.0).abs() < 1e-6, "band 5 < 6 不计浅带");
+        // L 形 bbox：3 格占 2×2=4 格 → painted_frac 0.75
+        let l = grid(4, 3, &[(0, 0, 7), (0, 1, 7), (1, 1, 7)]);
+        let comps = components(&l);
+        assert_eq!(comps.len(), 1);
+        assert_eq!(comps[0].0, (0, 0, 2, 2));
+        assert!((comps[0].2 - 0.75).abs() < 1e-6, "{}", comps[0].2);
+    }
+
+    #[test]
+    fn light_band_counts_band6_but_not_band5() {
+        // LIGHT_BAND=6 边界：band 6 计浅带、band 5 不计（变异 >= → > 即红）
+        let g = grid(2, 1, &[(0, 0, 6), (1, 0, 5)]);
+        let comps = components(&g);
+        assert_eq!(comps.len(), 1, "相邻连通一片");
+        assert!((comps[0].1 - 0.5).abs() < 1e-6, "{}", comps[0].1);
     }
 
     #[test]
@@ -589,18 +674,80 @@ mod tests {
 
     #[test]
     fn filter_decor_edge_bands_and_threshold() {
-        // band 6 恰达浅底阈值（LIGHT_BAND=6）：>= 与 > 的变异即红
-        let one = vec![vec![region((100.0, 100.0, 200.0, 140.0), 6)]];
+        // light_frac 0.9 恰达浅底占比阈值：>= 与 > 的变异即红
+        let one = vec![vec![region((100.0, 100.0, 200.0, 140.0), 0.9)]];
         let (kept, skipped) = filter_decor(one, 1);
-        assert_eq!(skipped, 1, "band 6 应判浅底");
+        assert_eq!(skipped, 1, "浅占比恰达 0.9 应判浅底");
         assert!(kept[0].is_empty());
         // 3 页同位深色区域：阈值 max(3, ceil(1.8))=3，3 次恰达——max(3→4)、
         // >= → > 的变异即红
         let same = (0..3)
-            .map(|_| vec![region((50.0, 50.0, 90.0, 90.0), 0)])
+            .map(|_| vec![region((50.0, 50.0, 90.0, 90.0), 0.0)])
             .collect();
         let (kept, skipped) = filter_decor(same, 3);
         assert_eq!(skipped, 3, "同位 3/3 页应达重复阈值");
         assert!(kept.iter().all(|v| v.is_empty()));
+    }
+
+    #[test]
+    fn filter_decor_drops_backdrop_text_box_but_keeps_skeleton_table() {
+        // 实心灰底框 + 满文字（OSTEP 提示框/表头色条）：painted 0.9、
+        // 字符覆盖 0.5 → 不截图，文字照常在正文
+        let backdrop = vec![vec![region_full((80.0, 300.0, 500.0, 400.0), 0.2, 0.9, 0.5)]];
+        let (kept, skipped) = filter_decor(backdrop, 1);
+        assert_eq!(skipped, 1, "实心文字框不截图: {skipped}");
+        assert!(kept[0].is_empty());
+        // 骨架 GRID 表格：字符覆盖更高但 painted 低（线框非填实）→ 必须保留
+        let table = vec![vec![region_full((80.0, 300.0, 500.0, 400.0), 0.1, 0.3, 0.8)]];
+        let (kept, skipped) = filter_decor(table, 1);
+        assert_eq!(skipped, 0, "骨架表格必须仍截图");
+        assert_eq!(kept[0].len(), 1);
+    }
+
+    #[test]
+    fn filter_decor_drops_bordered_empty_shell_but_keeps_open_chart() {
+        // 浅底 + 深描边空壳（Go 类空图）：painted 1.0、无文字、浅占比
+        // 0.86（<0.9 不走判据①，专钉判据③）
+        let shell = vec![vec![region_full((60.0, 500.0, 410.0, 645.0), 0.86, 1.0, 0.0)]];
+        let (kept, skipped) = filter_decor(shell, 1);
+        assert_eq!(skipped, 1, "描边空壳判装饰: {skipped}");
+        assert!(kept[0].is_empty());
+        // 疏朗图表：浅占比相同但 painted 仅 0.4（线框非填实）→ 保留
+        let chart = vec![vec![region_full((60.0, 500.0, 410.0, 645.0), 0.86, 0.4, 0.0)]];
+        let (kept, skipped) = filter_decor(chart, 1);
+        assert_eq!(skipped, 0, "非实心浅色插图保留");
+        assert_eq!(kept[0].len(), 1);
+        // 深色实心插图（无文字）：浅占比 0 → 保留
+        let solid_dark = vec![vec![region_full((60.0, 500.0, 410.0, 645.0), 0.0, 1.0, 0.0)]];
+        let (kept, skipped) = filter_decor(solid_dark, 1);
+        assert_eq!(skipped, 0, "深色实心插图保留");
+        assert_eq!(kept[0].len(), 1);
+    }
+
+    #[test]
+    fn char_coverage_sums_char_rect_intersection() {
+        // 字符框 = (x, y-0.8×size, x+w, y+0.25×size)：x 0..50、y 20..125，
+        // 与区域 (0,0,100,100) 交叠 50×80 → 4000/10000 = 0.4
+        let line = RawLine {
+            y: 100.0,
+            chars: vec![RawChar {
+                ch: 'A',
+                x: 0.0,
+                w: 50.0,
+                size: 100.0,
+                mono: false,
+                link: None,
+            }],
+        };
+        let page = RawPage {
+            width: 300.0,
+            height: 400.0,
+            lines: vec![line],
+            images: vec![],
+            links: vec![],
+        };
+        let cov = char_coverage((0.0, 0.0, 100.0, 100.0), &page);
+        assert!((cov - 0.4).abs() < 1e-6, "{cov}");
+        assert_eq!(char_coverage((200.0, 0.0, 300.0, 100.0), &page), 0.0, "区域外不计");
     }
 }
