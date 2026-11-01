@@ -83,9 +83,12 @@ const LIGHT_FRAC: f32 = 0.9;
 const SOLID_FRAC: f32 = 0.7;
 /// 文字框判据：字符框面积覆盖 ≥ 0.35（框内是正文而非图表标签）。
 const TEXT_COV: f32 = 0.35;
-/// 空壳判据：字符覆盖 ≤ 0.1 且浅带占比 ≥ 0.75（描边空底色框，壳内无文字）。
-const SHELL_COV: f32 = 0.10;
+/// 空壳/实心浅底判据：浅带占比 ≥ 0.75（描边空壳与灰底提示框——框内
+/// 文字量不限，深色线框表格 light≈0、疏朗图表 painted 低，均不命中）。
 const SHELL_LIGHT: f32 = 0.75;
+/// 非内容图形高度线（pt）：区域与嵌入位图同一线——z-lib 类源把页码/圈号/
+/// 文字行画成微型与细长图形（实书实测垃圾带 h ≤ 24，合法插图 h ≥ 40）。
+const JUNK_H: f32 = 32.0;
 
 #[derive(Debug)]
 pub(crate) enum RegionKind {
@@ -326,13 +329,15 @@ fn repeat_threshold(page_count: usize) -> u32 {
 }
 
 /// 装饰过滤（纯函数，10-contracts「图形区域装饰过滤」）：命中任一判装饰
-/// 剔除，不截图——①浅底：painted 格中浅带（≥[`LIGHT_BAND`]）占比
-/// ≥ [`LIGHT_FRAC`]（浅底纹/浅水印/极浅空壳）；②实心文字框：bbox 内
-/// painted 占比 ≥ [`SOLID_FRAC`] 且字符覆盖 ≥ [`TEXT_COV`]（框内真文字
-/// 已提取进正文，截图只会图文双份）；③空壳：painted ≥ [`SOLID_FRAC`]
-/// 且字符覆盖 ≤ [`SHELL_COV`] 且浅带占比 ≥ [`SHELL_LIGHT`]（描边空底色
-/// 框）；④规范化矩形跨页出现 ≥ max(3, 60% 页数)（页花饰/同位水印，含
-/// 深色）。返回（保留区域按页, 剔除总数）。
+/// 剔除，不截图——⓪高度线：区域高 ≤ [`JUNK_H`]（z-lib 类微型标记/细长
+/// 文字条，与嵌入位图高度过滤同一条线）；①浅底：painted 格中浅带
+///（≥[`LIGHT_BAND`]）占比 ≥ [`LIGHT_FRAC`]（浅底纹/浅水印）；②实心
+/// 文字框：bbox 内 painted 占比 ≥ [`SOLID_FRAC`] 且字符覆盖 ≥
+/// [`TEXT_COV`]（中/深底满文字，截图只会图文双份）；③实心浅底框：
+/// painted ≥ [`SOLID_FRAC`] 且浅带占比 ≥ [`SHELL_LIGHT`]（灰底提示框/
+/// 描边空壳——OSTEP 灰底框实测 char 仅 ~0.2：框内文字大半路径绘制，
+/// 判别靠浅底+实心组合，不限文字量）；④规范化矩形跨页出现 ≥ max(3,
+/// 60% 页数)（页花饰/同位水印，含深色）。返回（保留区域按页, 剔除总数）。
 pub(crate) fn filter_decor(
     page_regions: Vec<Vec<Region>>,
     page_count: usize,
@@ -350,11 +355,10 @@ pub(crate) fn filter_decor(
         .map(|regs| {
             regs.into_iter()
                 .filter(|r| {
-                    let decor = r.light_frac >= LIGHT_FRAC
+                    let decor = r.rect.3 - r.rect.1 <= JUNK_H
+                        || r.light_frac >= LIGHT_FRAC
                         || (r.painted_frac >= SOLID_FRAC && r.char_cov >= TEXT_COV)
-                        || (r.painted_frac >= SOLID_FRAC
-                            && r.char_cov <= SHELL_COV
-                            && r.light_frac >= SHELL_LIGHT)
+                        || (r.painted_frac >= SOLID_FRAC && r.light_frac >= SHELL_LIGHT)
                         || counts[&decor_key(r.rect)] >= threshold;
                     if decor {
                         skipped += 1;
@@ -749,6 +753,46 @@ mod tests {
         )]];
         let (kept, skipped) = filter_decor(solid_dark, 1);
         assert_eq!(skipped, 0, "深色实心插图保留");
+        assert_eq!(kept[0].len(), 1);
+        // OSTEP 灰底提示框实测复刻：painted 0.85、light 0.82、char 0.24
+        //（框内文字大半路径绘制）→ 判据③实心浅底框命中
+        let aside = vec![vec![region_full(
+            (80.0, 300.0, 504.0, 388.0),
+            0.82,
+            0.85,
+            0.24,
+        )]];
+        let (kept, skipped) = filter_decor(aside, 1);
+        assert_eq!(skipped, 1, "灰底提示框（低字符覆盖）仍剔: {skipped}");
+        assert!(kept[0].is_empty());
+        // 深色 GRID 线框表 + 稀疏文字（stress 复刻）：painted 高但 light≈0、
+        // char<0.35 → 判据②③都不命中，必须保留
+        let grid_table = vec![vec![region_full(
+            (80.0, 300.0, 504.0, 388.0),
+            0.05,
+            0.95,
+            0.2,
+        )]];
+        let (kept, skipped) = filter_decor(grid_table, 1);
+        assert_eq!(skipped, 0, "深色线框表保留");
+        assert_eq!(kept[0].len(), 1);
+    }
+
+    #[test]
+    fn filter_decor_drops_regions_below_height_line() {
+        // 高度线 JUNK_H=32：z-lib 类微型标记/细长条（圆点 16×16、页码条
+        // 24×16、文字条 288×24）剔；线上真插图 40×40 留（>= 与 > 变异即红）
+        let junk = vec![vec![
+            region((100.0, 700.0, 116.0, 716.0), 0.0),
+            region((280.0, 60.0, 304.0, 76.0), 0.0),
+            region((72.0, 300.0, 360.0, 324.0), 0.0),
+        ]];
+        let (kept, skipped) = filter_decor(junk, 1);
+        assert_eq!(skipped, 3, "h≤32 微型/细长区域全剔: {skipped}");
+        assert!(kept[0].is_empty());
+        let real = vec![vec![region((60.0, 500.0, 100.0, 540.0), 0.0)]];
+        let (kept, skipped) = filter_decor(real, 1);
+        assert_eq!(skipped, 0, "40pt 高真插图保留");
         assert_eq!(kept[0].len(), 1);
     }
 
