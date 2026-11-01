@@ -39,6 +39,7 @@ pub(crate) fn detect_page(
             ));
         }
         let char_cov = char_coverage(rect, page);
+        let (ring_ratio, interior_frac) = ring_stats(&grid, (x0, y0, x1, y1));
         match crop_png(pixmap, rect) {
             Ok(png) => regions.push(Region {
                 rect,
@@ -47,6 +48,8 @@ pub(crate) fn detect_page(
                 light_frac,
                 painted_frac,
                 char_cov,
+                ring_ratio,
+                interior_frac,
             }),
             Err(_) => continue,
         }
@@ -187,6 +190,51 @@ pub(crate) enum RegionKind {
     Vector,
 }
 
+/// 边框环几何（纯函数）：painted 格中贴 bbox 外环（首末行/列）占比 +
+/// 内部（缩进 2 格）painted 密度——细边框空壳识别（判据⑤）输入。
+/// 讽刺框类 0.25pt 细边框壳：painted 只有边框圈 → ring ~1、interior 0；
+/// 满格表内部横线密 → interior 高。返回（ring_ratio, interior_frac）。
+fn ring_stats(grid: &Grid, bbox: (usize, usize, usize, usize)) -> (f32, f32) {
+    let (x0, y0, x1, y1) = bbox;
+    let mut painted = 0u32;
+    let mut ring = 0u32;
+    let mut inter_cells = 0u32;
+    let mut inter_painted = 0u32;
+    for cy in y0..y1 {
+        for cx in x0..x1 {
+            let p = grid.get(cx, cy);
+            let is_inter = cx >= x0 + 2 && cx + 2 < x1 && cy >= y0 + 2 && cy + 2 < y1;
+            if is_inter {
+                inter_cells += 1;
+                if p {
+                    inter_painted += 1;
+                }
+            }
+            if p {
+                painted += 1;
+                if cx <= x0 || cx + 1 >= x1 || cy <= y0 || cy + 1 >= y1 {
+                    ring += 1;
+                }
+            }
+        }
+    }
+    let ring_ratio = if painted > 0 {
+        ring as f32 / painted as f32
+    } else {
+        0.0
+    };
+    let interior_frac = if inter_cells > 0 {
+        inter_painted as f32 / inter_cells as f32
+    } else {
+        0.0
+    };
+    (ring_ratio, interior_frac)
+}
+
+/// 判据⑤阈值：外环占比下限 / 内部密度上限（10-contracts 判据⑤）。
+const RING_RATIO: f32 = 0.7;
+const INTERIOR_FRAC: f32 = 0.25;
+
 pub(crate) struct Region {
     pub rect: (f32, f32, f32, f32),
     pub kind: RegionKind,
@@ -197,6 +245,10 @@ pub(crate) struct Region {
     pub painted_frac: f32,
     /// 字符框面积 ∩ 区域 / 区域面积——实心文字框判据输入。
     pub char_cov: f32,
+    /// painted 格中贴 bbox 外环的占比（0-1）——边框环判据输入。
+    pub ring_ratio: f32,
+    /// 内部（缩进 2 格）painted 密度（0-1）——边框环判据输入。
+    pub interior_frac: f32,
 }
 
 struct Grid {
@@ -420,11 +472,13 @@ fn repeat_threshold(page_count: usize) -> u32 {
 /// painted ≥ [`SOLID_FRAC`] 且浅带占比 ≥ [`SHELL_LIGHT`]（灰底提示框/
 /// 描边空壳——OSTEP 灰底框实测 char 仅 ~0.2：框内文字大半路径绘制，
 /// 判别靠浅底+实心组合，不限文字量）；④规范化矩形跨页出现 ≥ max(3,
-/// 60% 页数)（页花饰/同位水印，含深色）。返回（保留区域按页, 剔除总数）。
+/// 60% 页数)（页花饰/同位水印，含深色）；⑤边框环 = 外环占比 ≥0.7 且
+/// 内部密度 ≤0.25（细边框空壳）。返回（保留区域按页, 剔除总数, diag
+/// 逐件剔除理由行）。
 pub(crate) fn filter_decor(
     page_regions: Vec<Vec<Region>>,
     page_count: usize,
-) -> (Vec<Vec<Region>>, usize) {
+) -> (Vec<Vec<Region>>, usize, Vec<String>) {
     let mut counts: std::collections::BTreeMap<(i32, i32, i32, i32), u32> = Default::default();
     for regs in &page_regions {
         for r in regs {
@@ -433,25 +487,55 @@ pub(crate) fn filter_decor(
     }
     let threshold = repeat_threshold(page_count);
     let mut skipped = 0usize;
+    let mut diag = Vec::new();
     let kept: Vec<Vec<Region>> = page_regions
         .into_iter()
-        .map(|regs| {
+        .enumerate()
+        .map(|(pi, regs)| {
             regs.into_iter()
                 .filter(|r| {
-                    let decor = r.rect.3 - r.rect.1 <= JUNK_H
-                        || r.light_frac >= LIGHT_FRAC
-                        || (r.painted_frac >= SOLID_FRAC && r.char_cov >= TEXT_COV)
-                        || (r.painted_frac >= SOLID_FRAC && r.light_frac >= SHELL_LIGHT)
-                        || counts[&decor_key(r.rect)] >= threshold;
-                    if decor {
-                        skipped += 1;
+                    let reason = decor_reason(r, counts[&decor_key(r.rect)], threshold);
+                    match reason {
+                        Some(why) => {
+                            skipped += 1;
+                            diag.push(format!(
+                                "pdf p{pi} decor {} ({:.0},{:.0},{:.0},{:.0}) light {:.2} painted {:.2} char {:.2} ring {:.2} interior {:.2}",
+                                why, r.rect.0, r.rect.1, r.rect.2, r.rect.3,
+                                r.light_frac, r.painted_frac, r.char_cov,
+                                r.ring_ratio, r.interior_frac
+                            ));
+                            false
+                        }
+                        None => true,
                     }
-                    !decor
                 })
                 .collect()
         })
         .collect();
-    (kept, skipped)
+    (kept, skipped, diag)
+}
+
+/// 装饰判据（命中即剔）：返回判据名（diag 用），未命中 None。
+fn decor_reason(r: &Region, repeats: u32, threshold: u32) -> Option<&'static str> {
+    if r.rect.3 - r.rect.1 <= JUNK_H {
+        return Some("height");
+    }
+    if r.light_frac >= LIGHT_FRAC {
+        return Some("light");
+    }
+    if r.painted_frac >= SOLID_FRAC && r.char_cov >= TEXT_COV {
+        return Some("solid-text");
+    }
+    if r.painted_frac >= SOLID_FRAC && r.light_frac >= SHELL_LIGHT {
+        return Some("solid-light");
+    }
+    if r.ring_ratio >= RING_RATIO && r.interior_frac <= INTERIOR_FRAC {
+        return Some("ring");
+    }
+    if repeats >= threshold {
+        return Some("repeat");
+    }
+    None
 }
 
 /// 重叠区域去重（10-contracts「区域与正文互斥」③）：A ⊇ B（B 面积
@@ -601,6 +685,8 @@ mod tests {
             light_frac,
             painted_frac: 1.0,
             char_cov: 0.0,
+            ring_ratio: 0.0,
+            interior_frac: 1.0,
         }
     }
 
@@ -612,6 +698,8 @@ mod tests {
             light_frac: light,
             painted_frac: painted,
             char_cov,
+            ring_ratio: 0.0,
+            interior_frac: 1.0,
         }
     }
 
@@ -636,7 +724,7 @@ mod tests {
                 region((200.0, 500.0, 260.0, 560.0), 0.0),
             ],
         ];
-        let (kept, skipped) = filter_decor(pages, 6);
+        let (kept, skipped, _diag) = filter_decor(pages, 6);
         assert_eq!(skipped, 6, "两个浅底 + 四个同位深色水印: {skipped}");
         assert_eq!(kept[0].len(), 0, "浅底摘要框剔除");
         assert_eq!(kept[2].len(), 0, "同位水印剔除");
@@ -651,7 +739,7 @@ mod tests {
             vec![region((60.0, 10.0, 100.0, 50.0), 0.0)],
             vec![region((110.0, 10.0, 150.0, 50.0), 0.0)],
         ];
-        let (kept, skipped) = filter_decor(pages, 3);
+        let (kept, skipped, _diag) = filter_decor(pages, 3);
         assert_eq!(skipped, 0);
         assert_eq!(kept.iter().map(|v| v.len()).sum::<usize>(), 3);
     }
@@ -667,7 +755,7 @@ mod tests {
                 )]
             })
             .collect();
-        let (kept, skipped) = filter_decor(pages, 5);
+        let (kept, skipped, _diag) = filter_decor(pages, 5);
         assert_eq!(skipped, 5, "浅色水印全靠亮度带剔除");
         assert!(kept.iter().all(|v| v.is_empty()));
     }
@@ -844,6 +932,53 @@ mod tests {
         assert!(diag.is_empty());
     }
 
+    #[test]
+    fn ring_stats_shell_vs_full_table() {
+        // 空壳（painted 只在外环）：ring_ratio ~1、interior 0——讽刺框
+        // 类 0.25pt 细边框提示壳的签名；满格表（内部横线密）：interior 高
+        let mk = |inner_rows: bool| {
+            let mut g = grid(30, 20, &[]);
+            for cy in 0..20 {
+                for cx in 0..30 {
+                    if cx == 0 || cx == 29 || cy == 0 || cy == 19 {
+                        g.cells[cy * 30 + cx] = true;
+                    }
+                }
+            }
+            if inner_rows {
+                for cy in (2..18).step_by(3) {
+                    for cx in 2..28 {
+                        g.cells[cy * 30 + cx] = true;
+                    }
+                }
+            }
+            g
+        };
+        let (rr, ifr) = ring_stats(&mk(false), (0, 0, 30, 20));
+        assert!(rr >= 0.99, "空壳 ring_ratio: {rr}");
+        assert!(ifr <= 0.01, "空壳 interior: {ifr}");
+        let (rr, ifr) = ring_stats(&mk(true), (0, 0, 30, 20));
+        assert!(ifr > 0.25, "满格表 interior: {ifr}");
+        assert!(rr < 0.7, "满格表 ring_ratio: {rr}");
+    }
+
+    #[test]
+    fn filter_decor_drops_border_shell_but_keeps_grid_table() {
+        // ⑤边框环：ring_ratio ≥0.7 且 interior ≤0.25 → 剔（框内文字已
+        // 提取进正文，整壳不截图）；满格表两条件均不命中
+        let mut shell = region_full((80.0, 300.0, 504.0, 388.0), 0.4, 0.6, 0.0);
+        shell.ring_ratio = 1.0;
+        shell.interior_frac = 0.0;
+        let mut table = region_full((80.0, 300.0, 504.0, 388.0), 0.4, 0.6, 0.0);
+        table.ring_ratio = 0.5;
+        table.interior_frac = 0.4;
+        let (kept, skipped, diag) = filter_decor(vec![vec![shell, table]], 1);
+        assert_eq!(skipped, 1, "边框壳剔");
+        assert_eq!(kept[0].len(), 1, "满格表留");
+        assert_eq!(diag.len(), 1, "剔除理由进 diag");
+        assert!(diag[0].contains("ring"), "理由标注判据名: {}", diag[0]);
+    }
+
     /// 等宽 20 字行（x 40..200、size 12）。
     fn line_at(y: f32) -> RawLine {
         RawLine {
@@ -978,7 +1113,7 @@ mod tests {
     fn filter_decor_edge_bands_and_threshold() {
         // light_frac 0.9 恰达浅底占比阈值：>= 与 > 的变异即红
         let one = vec![vec![region((100.0, 100.0, 200.0, 140.0), 0.9)]];
-        let (kept, skipped) = filter_decor(one, 1);
+        let (kept, skipped, _diag) = filter_decor(one, 1);
         assert_eq!(skipped, 1, "浅占比恰达 0.9 应判浅底");
         assert!(kept[0].is_empty());
         // 3 页同位深色区域：阈值 max(3, ceil(1.8))=3，3 次恰达——max(3→4)、
@@ -986,7 +1121,7 @@ mod tests {
         let same = (0..3)
             .map(|_| vec![region((50.0, 50.0, 90.0, 90.0), 0.0)])
             .collect();
-        let (kept, skipped) = filter_decor(same, 3);
+        let (kept, skipped, _diag) = filter_decor(same, 3);
         assert_eq!(skipped, 3, "同位 3/3 页应达重复阈值");
         assert!(kept.iter().all(|v| v.is_empty()));
     }
@@ -1001,7 +1136,7 @@ mod tests {
             0.9,
             0.5,
         )]];
-        let (kept, skipped) = filter_decor(backdrop, 1);
+        let (kept, skipped, _diag) = filter_decor(backdrop, 1);
         assert_eq!(skipped, 1, "实心文字框不截图: {skipped}");
         assert!(kept[0].is_empty());
         // 骨架 GRID 表格：字符覆盖更高但 painted 低（线框非填实）→ 必须保留
@@ -1011,7 +1146,7 @@ mod tests {
             0.3,
             0.8,
         )]];
-        let (kept, skipped) = filter_decor(table, 1);
+        let (kept, skipped, _diag) = filter_decor(table, 1);
         assert_eq!(skipped, 0, "骨架表格必须仍截图");
         assert_eq!(kept[0].len(), 1);
     }
@@ -1026,7 +1161,7 @@ mod tests {
             1.0,
             0.0,
         )]];
-        let (kept, skipped) = filter_decor(shell, 1);
+        let (kept, skipped, _diag) = filter_decor(shell, 1);
         assert_eq!(skipped, 1, "描边空壳判装饰: {skipped}");
         assert!(kept[0].is_empty());
         // 疏朗图表：浅占比相同但 painted 仅 0.4（线框非填实）→ 保留
@@ -1036,7 +1171,7 @@ mod tests {
             0.4,
             0.0,
         )]];
-        let (kept, skipped) = filter_decor(chart, 1);
+        let (kept, skipped, _diag) = filter_decor(chart, 1);
         assert_eq!(skipped, 0, "非实心浅色插图保留");
         assert_eq!(kept[0].len(), 1);
         // 深色实心插图（无文字）：浅占比 0 → 保留
@@ -1046,7 +1181,7 @@ mod tests {
             1.0,
             0.0,
         )]];
-        let (kept, skipped) = filter_decor(solid_dark, 1);
+        let (kept, skipped, _diag) = filter_decor(solid_dark, 1);
         assert_eq!(skipped, 0, "深色实心插图保留");
         assert_eq!(kept[0].len(), 1);
         // OSTEP 灰底提示框实测复刻：painted 0.85、light 0.82、char 0.24
@@ -1057,7 +1192,7 @@ mod tests {
             0.85,
             0.24,
         )]];
-        let (kept, skipped) = filter_decor(aside, 1);
+        let (kept, skipped, _diag) = filter_decor(aside, 1);
         assert_eq!(skipped, 1, "灰底提示框（低字符覆盖）仍剔: {skipped}");
         assert!(kept[0].is_empty());
         // 深色 GRID 线框表 + 稀疏文字（stress 复刻）：painted 高但 light≈0、
@@ -1068,7 +1203,7 @@ mod tests {
             0.95,
             0.2,
         )]];
-        let (kept, skipped) = filter_decor(grid_table, 1);
+        let (kept, skipped, _diag) = filter_decor(grid_table, 1);
         assert_eq!(skipped, 0, "深色线框表保留");
         assert_eq!(kept[0].len(), 1);
     }
@@ -1082,11 +1217,11 @@ mod tests {
             region((280.0, 60.0, 304.0, 76.0), 0.0),
             region((72.0, 300.0, 360.0, 324.0), 0.0),
         ]];
-        let (kept, skipped) = filter_decor(junk, 1);
+        let (kept, skipped, _diag) = filter_decor(junk, 1);
         assert_eq!(skipped, 3, "h≤32 微型/细长区域全剔: {skipped}");
         assert!(kept[0].is_empty());
         let real = vec![vec![region((60.0, 500.0, 100.0, 540.0), 0.0)]];
-        let (kept, skipped) = filter_decor(real, 1);
+        let (kept, skipped, _diag) = filter_decor(real, 1);
         assert_eq!(skipped, 0, "40pt 高真插图保留");
         assert_eq!(kept[0].len(), 1);
     }
