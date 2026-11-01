@@ -259,3 +259,32 @@ fn decor_regions_filtered_but_content_kept() {
         "章级页眉应被桶口径剔除: {plain}"
     );
 }
+
+#[test]
+fn junk_images_and_backdrop_boxes_filtered_but_real_figure_kept() {
+    // 非内容图形过滤（10-contracts「嵌入图过滤」+「装饰过滤」①②③）：
+    // 微型位图（16×16 圆点/24×16 页码条）、细长文字条带（288×24）走高度
+    // 判据剔除；中灰实心文字框走字符覆盖判据不截图、正文照常提取；浅底
+    // 描边空壳走空壳判据；高度线之上的 40×40pt 真插图必须保留（防过杀）。
+    // 全部剔除量合并 pdf-decor-skipped 单条汇总。
+    let output = convert_pdf("pdf/junk");
+    let decor: Vec<_> = output
+        .report
+        .warnings
+        .iter()
+        .filter(|w| w.code == WarningCode::PdfDecorSkipped)
+        .collect();
+    assert_eq!(decor.len(), 1, "剔除量合并单条汇总: {:?}", output.report.warnings);
+    let ch1 = utf8("OEBPS/Text/ch00001.xhtml", &output);
+    let figs = ch1.matches("<figure").count();
+    assert_eq!(figs, 1, "只应剩 40×40pt 真插图: {ch1}");
+    assert!(
+        ch1.contains("width=\"40\" height=\"40\""),
+        "真插图按印刷尺寸输出: {ch1}"
+    );
+    let plain = crate::support::plain_text(&ch1);
+    assert!(
+        plain.contains("must stay in the flow"),
+        "实心文字框正文照常提取: {plain}"
+    );
+}

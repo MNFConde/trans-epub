@@ -16,6 +16,9 @@
 - nobm.pdf     无书签样书（只有正文段落）——空 outline 单章回退用
 - decor.pdf    灰底代码框/摘要框 + 同位深色水印 + 错位浅水印 + 章级页眉
                ——装饰过滤两判据 + 噪音桶口径的行为测试用
+- junk.pdf     微型圆点/页码条/文字条带位图 + 40×40pt 真插图 + 中灰实心
+               文字框 + 浅底描边空壳——嵌入图高度/实心文字框/空壳判据的行为
+               测试用（2026-11-01 增）
 - 额外拷贝 golden.pdf 两份到 multi/ ——probe 的"恰好一个 .pdf 才命中"负例
 
 字体：连字样张需 TTF 含 U+FB01/FB02；候选按 Windows/Linux 常见路径探测。
@@ -28,6 +31,7 @@ import struct
 import zlib
 
 from reportlab import rl_config
+from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.units import mm
 from reportlab.lib.styles import ParagraphStyle
@@ -348,14 +352,67 @@ def build_decor():
     doc.build(story)
 
 
+def build_junk():
+    # 非内容图形夹具（2026-11-01 增）：嵌入图高度判据（16×16 圆点/24×16
+    # 页码条/288×24 文字条带剔，40×40 真插图留——防过杀钉子）+ 中灰实心
+    # 文字框（实心文字框判据：填实但非浅色，专走字符覆盖口径）+ 浅底深
+    # 描边空壳（空壳判据）
+    doc = BookDoc("junk.pdf")
+    hint_box = Table(
+        [[Paragraph("Hint box body text is real text and must stay in the "
+                    "flow instead of a boxed screenshot.", BODY)]],
+        colWidths=[90 * mm],
+        style=TableStyle([("BACKGROUND", (0, 0), (-1, -1),
+                           colors.Color(0.62, 0.62, 0.66))]),
+        hAlign="LEFT")
+    shell = Table(
+        [[""]],
+        colWidths=[90 * mm], rowHeights=[14 * mm],
+        style=TableStyle([
+            ("BACKGROUND", (0, 0), (-1, -1), (0.95, 0.96, 0.97)),
+            ("BOX", (0, 0), (-1, -1), 0.8, colors.Color(0.45, 0.45, 0.55)),
+        ]),
+        hAlign="LEFT")
+    story = [
+        Paragraph("Junk Graphics Specimen", H1),
+        Image(bullet_png, 16, 16),
+        Spacer(1, 4),
+        Image(folio_png, 24, 16),
+        Spacer(1, 4),
+        Image(strip_png, 288, 24),
+        Spacer(1, 8),
+        Paragraph("A legitimate small figure follows and must survive the "
+                  "height filter because it is taller than three text lines.", BODY),
+        Image(small_png, 40, 40),
+        Spacer(1, 8),
+        hint_box,
+        Spacer(1, 24),
+        shell,
+        PageBreak(),
+        Paragraph("Second page pads the book so extraction and noise "
+                  "stripping have stable evidence to work on.", BODY),
+        PageBreak(),
+        Paragraph("Third page closes the junk specimen book.", BODY),
+    ]
+    doc.build(story)
+
+
 if __name__ == "__main__":
     os.makedirs(OUT, exist_ok=True)
     import tempfile
     tmpdir = tempfile.mkdtemp(prefix="trans-epub-pdf-gen-")
     block_png = os.path.join(tmpdir, "block.png")
     page_png = os.path.join(tmpdir, "page.png")
+    bullet_png = os.path.join(tmpdir, "bullet.png")
+    folio_png = os.path.join(tmpdir, "folio.png")
+    strip_png = os.path.join(tmpdir, "strip.png")
+    small_png = os.path.join(tmpdir, "small.png")
     simple_png(block_png, 320, 160, (200, 120, 40))
     simple_png(page_png, 600, 800, (240, 240, 240))
+    simple_png(bullet_png, 32, 32, (60, 60, 70))
+    simple_png(folio_png, 48, 32, (90, 90, 100))
+    simple_png(strip_png, 576, 48, (40, 40, 48))
+    simple_png(small_png, 80, 80, (120, 160, 90))
     build_golden()
     build_stress()
     build_zh()
@@ -364,6 +421,7 @@ if __name__ == "__main__":
     build_scan()
     build_nobm()
     build_decor()
+    build_junk()
     multi = os.path.join(OUT, "multi")
     os.makedirs(multi, exist_ok=True)
     shutil.copy(os.path.join(OUT, "golden", "golden.pdf"), os.path.join(multi, "a.pdf"))
