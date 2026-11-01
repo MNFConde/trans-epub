@@ -362,6 +362,7 @@ fn crop_rect_px(
 
 #[cfg(test)]
 mod tests {
+    use super::super::{RawChar, RawImage, RawLine};
     use super::*;
 
     fn region(rect: (f32, f32, f32, f32), min_band: u8) -> Region {
@@ -428,21 +429,6 @@ mod tests {
         let (kept, skipped) = filter_decor(pages, 5);
         assert_eq!(skipped, 5, "浅色水印全靠亮度带剔除");
         assert!(kept.iter().all(|v| v.is_empty()));
-    }
-}
-
-#[cfg(test)]
-mod geometry_tests {
-    use super::super::{RawChar, RawImage, RawLine};
-    use super::*;
-
-    fn region(rect: (f32, f32, f32, f32), min_band: u8) -> Region {
-        Region {
-            rect,
-            kind: RegionKind::Vector,
-            png: vec![],
-            min_band,
-        }
     }
 
     fn grid(w: usize, h: usize, cells: &[(usize, usize, u8)]) -> Grid {
