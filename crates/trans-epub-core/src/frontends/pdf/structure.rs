@@ -172,8 +172,15 @@ pub(crate) enum Flow {
     },
     Para(LineText),
     Code(String),
-    /// (全局页号, 页 images 下标)——嵌入图 / 表格截图 / 矢量截图统一走图。
-    Image((u32, usize)),
+    /// 全局页号 + 页 images 下标 + 印刷尺寸（pt 取整，1pt=1px 写进
+    /// width/height 属性——阅读器先按原书尺寸占位防回流跳动）。
+    /// 嵌入图 / 表格截图 / 矢量截图统一走图。
+    Image {
+        page: u32,
+        index: usize,
+        w: u32,
+        h: u32,
+    },
 }
 
 /// 标题字号档：候选字号（0.1pt 桶）→ h 级别（1..=3）。
@@ -230,7 +237,15 @@ pub(crate) fn flows_of_chapter<'a>(
                     flush_head(&mut flows, &mut head);
                     flush_para(&mut flows, &mut para);
                     flush_code(&mut flows, &mut code);
-                    flows.push(Flow::Image((page_index, slice.images[i].0)));
+                    let (index, rect) = slice.images[i];
+                    let w = (rect.2 - rect.0).round().max(1.0) as u32;
+                    let h = (rect.3 - rect.1).round().max(1.0) as u32;
+                    flows.push(Flow::Image {
+                        page: page_index,
+                        index,
+                        w,
+                        h,
+                    });
                 }
                 Item::Line(line) => {
                     let text = super::restore::line_text(&line.chars);

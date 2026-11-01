@@ -112,6 +112,11 @@ fn table_area_falls_back_to_screenshot_with_warning() {
     // 区域截图 + 嵌入图都进章节页（魔数嗅探定 .png 输出名）
     let ch1 = utf8("OEBPS/Text/ch00001.xhtml", &output);
     assert!(ch1.contains("img-"), "区域截图应入章节页: {ch1}");
+    // 印刷尺寸规格（50-writer.md）：figure.pdf-fig 包裹 + width/height 属性
+    assert!(
+        ch1.contains("<figure class=\"pdf-fig\"><img src=\"") && ch1.contains("width=\"") && ch1.contains("height=\""),
+        "图片应包 figure.pdf-fig 并带印刷尺寸属性: {ch1}"
+    );
 }
 
 #[test]
@@ -223,5 +228,34 @@ fn extracted_images_become_sniffed_assets() {
     assert!(
         manifest.contains("media-type=\"image/png\""),
         "嵌入图应经魔数嗅探注册为 png: {manifest}"
+    );
+}
+
+#[test]
+fn decor_regions_filtered_but_content_kept() {
+    // 装饰过滤（10-contracts「图形区域装饰过滤」）：灰底框/水印不截图、
+    // 文字照常提取；章级页眉走噪音桶口径剔除
+    let output = convert_pdf("pdf/decor");
+    let codes: Vec<_> = output.report.warnings.iter().map(|w| w.code).collect();
+    assert!(codes.contains(&WarningCode::PdfDecorSkipped), "{codes:?}");
+    assert!(
+        !codes.contains(&WarningCode::PdfTableSkipped),
+        "灰底框不应判表格: {codes:?}"
+    );
+    assert!(
+        !codes.contains(&WarningCode::PdfVectorRasterized),
+        "水印不应判矢量: {codes:?}"
+    );
+    let ch1 = utf8("OEBPS/Text/ch00001.xhtml", &output);
+    assert!(
+        ch1.contains("<pre><code>let book = trans_epub::convert"),
+        "灰底代码框文字应按等宽聚类成码块: {ch1}"
+    );
+    assert!(!ch1.contains("img-"), "装饰剔除后章节不应有截图: {ch1}");
+    let plain = crate::support::plain_text(&ch1);
+    assert!(plain.contains("selectable text"), "摘要框正文保留: {plain}");
+    assert!(
+        !plain.contains("Running Head"),
+        "章级页眉应被桶口径剔除: {plain}"
     );
 }

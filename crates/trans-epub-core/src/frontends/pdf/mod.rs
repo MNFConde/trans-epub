@@ -670,10 +670,12 @@ fn emit_html(
                 out.push_str(&escape_html(code));
                 out.push_str("</code></pre>\n");
             }
-            structure::Flow::Image((page, idx)) => {
-                // (全局页号, 页 images 下标) → src；页提取失败的页无图，跳过
-                if let Some(src) = img_srcs.get(*page as usize).and_then(|v| v.get(*idx)) {
-                    out.push_str(&format!("<p><img src=\"{src}\" alt=\"\"/></p>\n"));
+            structure::Flow::Image { page, index, w, h } => {
+                // 页提取失败的页无图，跳过；印刷尺寸属性 1pt=1px（50-writer.md）
+                if let Some(src) = img_srcs.get(*page as usize).and_then(|v| v.get(*index)) {
+                    out.push_str(&format!(
+                        "<figure class=\"pdf-fig\"><img src=\"{src}\" alt=\"\" width=\"{w}\" height=\"{h}\"/></figure>\n"
+                    ));
                 }
             }
         }
