@@ -44,28 +44,50 @@ fn in_band(line: &RawLine, page: &RawPage) -> bool {
 }
 
 /// 原地剔除噪音行，返回剔除行数。跨页证据不足（< 3 页 / 次数不够）不动。
-pub(crate) fn strip(pages: &mut [RawPage]) -> usize {
+/// `chapter_starts` = 顶层书签章起点页（升序去重）：全书口径之外**追加**
+/// 章界桶口径（桶内阈值 max(3, 60% 桶页数)）——章级页眉全书占比低，只有
+/// 桶内证据能抓到；空桶界 = 全书一桶，行为与旧口径一致。
+pub(crate) fn strip(pages: &mut [RawPage], chapter_starts: &[u32]) -> usize {
     if pages.len() < 3 {
         return 0;
     }
-    let mut counts: BTreeMap<String, u32> = BTreeMap::new();
-    for page in pages.iter() {
+    let bucket_of = |pi: usize| -> usize {
+        chapter_starts.iter().filter(|&&s| (s as usize) <= pi).count()
+    };
+    let n_buckets = bucket_of(pages.len() - 1) + 1;
+    let mut bucket_len = vec![0u32; n_buckets];
+    for pi in 0..pages.len() {
+        bucket_len[bucket_of(pi)] += 1;
+    }
+    let global_threshold = std::cmp::max(3, (pages.len() * 6).div_ceil(10) as u32);
+    let bucket_threshold =
+        |len: u32| -> u32 { std::cmp::max(3, (len * 6).div_ceil(10)) };
+    let mut global_counts: BTreeMap<String, u32> = BTreeMap::new();
+    let mut bucket_counts: BTreeMap<(usize, String), u32> = BTreeMap::new();
+    for (pi, page) in pages.iter().enumerate() {
         for line in &page.lines {
             if in_band(line, page) {
                 let text = super::restore::line_text(&line.chars).text;
                 if !text.trim().is_empty() {
-                    *counts.entry(normalize(&text)).or_insert(0) += 1;
+                    let pattern = normalize(&text);
+                    *global_counts.entry(pattern.clone()).or_insert(0) += 1;
+                    *bucket_counts
+                        .entry((bucket_of(pi), pattern))
+                        .or_insert(0) += 1;
                 }
             }
         }
     }
-    // ceil(页数 × 0.6)，下限 3——全整数运算，无浮点
-    let threshold = std::cmp::max(3, (pages.len() * 6).div_ceil(10)) as u32;
-    let noise: BTreeSet<String> = counts
-        .into_iter()
-        .filter(|(_, n)| *n >= threshold)
-        .map(|(pattern, _)| pattern)
+    let mut noise: BTreeSet<String> = global_counts
+        .iter()
+        .filter(|(_, n)| **n >= global_threshold)
+        .map(|(p, _)| p.clone())
         .collect();
+    for ((b, p), n) in &bucket_counts {
+        if *n >= bucket_threshold(bucket_len[*b]) {
+            noise.insert(p.clone());
+        }
+    }
     if noise.is_empty() {
         return 0;
     }
@@ -126,7 +148,7 @@ mod tests {
             page(842.0, vec![line(40.0, "Header")]),
             page(842.0, vec![line(40.0, "Header")]),
         ];
-        assert_eq!(strip(&mut two), 0);
+        assert_eq!(strip(&mut two, &[]), 0);
         assert_eq!(two[0].lines.len(), 1);
     }
 
@@ -148,7 +170,7 @@ mod tests {
         for p in pages.iter_mut() {
             p.lines.push(line(400.0, "Body text stays"));
         }
-        let stripped = strip(&mut pages);
+        let stripped = strip(&mut pages, &[]);
         assert_eq!(stripped, 10); // 5×(页眉+页码)
         for p in &pages {
             assert_eq!(p.lines.len(), 1);
@@ -172,7 +194,7 @@ mod tests {
                 page(842.0, lines)
             })
             .collect::<Vec<_>>();
-        strip(&mut pages);
+        strip(&mut pages, &[]);
         let mut rare = 0;
         for p in &pages {
             for l in &p.lines {
@@ -185,11 +207,37 @@ mod tests {
     }
 
     #[test]
+    fn chapter_bucket_strips_per_chapter_header() {
+        // 6 页两章（起点 3）：各章页眉只在本章出现 3 次 = max(3, ceil(1.8))=2 ✓，
+        // 全书各 3 次 < 全书阈值 max(3, ceil(3.6))=4——只有桶判据能剔；
+        // 页码 "— x —" 全书 6 次 ≥ 4，全书口径照常剔
+        let mut pages = (0..6)
+            .map(|i| {
+                let head = if i < 3 { "Chapter One Head" } else { "Chapter Two Head" };
+                page(
+                    842.0,
+                    vec![line(40.0, head), line(400.0, "Body stays"), line(810.0, "— x —")],
+                )
+            })
+            .collect::<Vec<_>>();
+        let stripped = strip(&mut pages, &[3]);
+        assert_eq!(stripped, 12, "两章页眉 6 条 + 页码 6 条: {stripped}");
+        for p in &pages {
+            let texts: Vec<String> = p
+                .lines
+                .iter()
+                .map(|l| super::super::restore::line_text(&l.chars).text)
+                .collect();
+            assert_eq!(texts, ["Body stays".to_string()], "{texts:?}");
+        }
+    }
+
+    #[test]
     fn mid_page_line_never_touched() {
         let mut pages = (0..5)
             .map(|_| page(842.0, vec![line(400.0, "Repeated body")]))
             .collect::<Vec<_>>();
-        assert_eq!(strip(&mut pages), 0);
+        assert_eq!(strip(&mut pages, &[]), 0);
         assert_eq!(pages[0].lines.len(), 1);
     }
 }

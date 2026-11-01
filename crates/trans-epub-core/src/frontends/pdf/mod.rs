@@ -135,9 +135,10 @@ impl Frontend for PdfFrontend {
         report_failed_pages(&failed, &doc, &key, &mut rep)?;
         // 链接展平为全局编号（跨页段落拼接后仍可解析）
         let all_links = flatten_links(&mut pages);
-        // 噪音剔除 → 扫描版拒绝 → 乱码计数告警（乱码字形在提取层已剔除；
-        // 判定顺序即口径：扫描版判定必须在噪音剔除之后）
-        sanitize_pages(&mut pages, &key, garbled, &mut rep)?;
+        // 噪音剔除（章界桶口径）→ 扫描版拒绝 → 乱码计数告警（乱码字形在
+        // 提取层已剔除；判定顺序即口径：扫描版判定必须在噪音剔除之后）
+        let chapter_starts = chapter_start_pages(&doc, &pages);
+        sanitize_pages(&mut pages, &key, garbled, &chapter_starts, &mut rep)?;
 
         let stats = structure::doc_stats(&pages);
         let heads = structure::HeadLevels::collect(&pages, &stats);
@@ -228,6 +229,20 @@ fn flatten_links(pages: &mut [RawPage]) -> Vec<PageLink> {
     all_links
 }
 
+/// 顶层书签 → 章起点页（升序去重）——噪音剔除的章界桶界。无书签或书签
+/// 解析失败 → 空表（全书一桶，行为与无桶口径一致）。
+fn chapter_start_pages(doc: &mupdf::Document, pages: &[RawPage]) -> Vec<u32> {
+    let mut starts: Vec<u32> = doc
+        .outlines()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|o| outline_target(o, pages).map(|(p, _)| p))
+        .collect();
+    starts.sort_unstable();
+    starts.dedup();
+    starts
+}
+
 /// 噪音剔除（页眉/页脚/页码）→ 扫描版拒绝 → 乱码计数告警。
 /// 顺序即口径：扫描版判定必须在噪音剔除之后（页眉也算字符）；
 /// 乱码字形在提取层已剔除（10-contracts「乱码防线」剔除制），这里只汇总。
@@ -235,9 +250,10 @@ fn sanitize_pages(
     pages: &mut [RawPage],
     key: &SourceKey,
     garbled: u32,
+    chapter_starts: &[u32],
     rep: &mut reporter::Reporter<'_>,
 ) -> Result<(), BuildError> {
-    let stripped = noise::strip(pages);
+    let stripped = noise::strip(pages, chapter_starts);
     if stripped > 0 {
         rep.report(Warning::new(
             WarningCode::PdfNoiseStripped,
@@ -278,7 +294,9 @@ fn detect_regions(
                 return Vec::new();
             };
             let pixmap = mupdf_page.to_pixmap(
-                &mupdf::matrix::Matrix::new_scale(1.0, 1.0),
+                // 144dpi：crop_png 的裁剪坐标按 pt×2 计（重渲染 144dpi 口径），
+                // 源渲染必须同倍率——曾用 1.0 致右半页区域裁剪越界被静默丢弃
+                &mupdf::matrix::Matrix::new_scale(2.0, 2.0),
                 &mupdf::colorspace::Colorspace::device_rgb(),
                 false,
                 false,
@@ -289,6 +307,8 @@ fn detect_regions(
             graphics::detect_page(&pages[pi], &pixmap)
         })
         .collect();
+    // 装饰过滤（浅底纹/同位水印）先于落位——10-contracts「图形区域装饰过滤」
+    let (page_regions, decor_skipped) = graphics::filter_decor(page_regions, pages.len());
     let mut table_shots = 0usize;
     let mut vector_shots = 0usize;
     for (pi, regions) in page_regions.into_iter().enumerate() {
@@ -306,6 +326,13 @@ fn detect_regions(
                 region: true,
             });
         }
+    }
+    if decor_skipped > 0 {
+        rep.report(Warning::new(
+            WarningCode::PdfDecorSkipped,
+            Some(key.clone()),
+            format!("{decor_skipped} 处装饰区域剔除（浅底纹/同位水印），文字照常提取"),
+        ));
     }
     if table_shots > 0 {
         rep.report(Warning::new(
@@ -835,7 +862,7 @@ mod tests {
         let mut warnings = Vec::new();
         {
             let mut rep = reporter::Reporter::new(&mut warnings, &NoProgress);
-            sanitize_pages(&mut pages, &key, 7, &mut rep).expect("容忍轨不中止");
+            sanitize_pages(&mut pages, &key, 7, &[], &mut rep).expect("容忍轨不中止");
         }
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert_eq!(warnings[0].code, WarningCode::PdfGarbledText);
@@ -860,7 +887,7 @@ mod tests {
         let mut warnings = Vec::new();
         {
             let mut rep = reporter::Reporter::new(&mut warnings, &NoProgress);
-            sanitize_pages(&mut pages, &key, 0, &mut rep).expect("干净书零告警");
+            sanitize_pages(&mut pages, &key, 0, &[], &mut rep).expect("干净书零告警");
         }
         assert!(warnings.is_empty(), "{warnings:?}");
     }

@@ -14,6 +14,8 @@
 - cols.pdf     双栏页（XY-cut 阅读顺序）
 - scan.pdf     纯图扫描样（4 页——页眉先被噪音剔除，正文字符归零 → 致命轨）
 - nobm.pdf     无书签样书（只有正文段落）——空 outline 单章回退用
+- decor.pdf    灰底代码框/摘要框 + 同位深色水印 + 错位浅水印 + 章级页眉
+               ——装饰过滤两判据 + 噪音桶口径的行为测试用
 - 额外拷贝 golden.pdf 两份到 multi/ ——probe 的"恰好一个 .pdf 才命中"负例
 
 字体：连字样张需 TTF 含 U+FB01/FB02；候选按 Windows/Linux 常见路径探测。
@@ -83,18 +85,50 @@ def on_page(canvas, doc):
     canvas.restoreState()
 
 
+def draw_diamond(canvas, cx, cy, r, gray):
+    canvas.saveState()
+    canvas.setFillGray(gray)
+    p = canvas.beginPath()
+    p.moveTo(cx, cy - r)
+    p.lineTo(cx + r, cy)
+    p.lineTo(cx, cy + r)
+    p.lineTo(cx - r, cy)
+    p.close()
+    canvas.drawPath(p, fill=1, stroke=0)
+    canvas.restoreState()
+
+
+def decor_on_page(canvas, doc):
+    # 装饰夹具页：章级页眉（噪音桶口径的靶子）+ 每页页码（全书口径照常）
+    # + 深色同位水印（重复判据）+ 逐页错位浅水印（亮度判据，规避重复判据）
+    # 页眉用文字区分章（One/Two）——normalize 只折叠数字，两章页眉必须
+    # 归一成不同模式，才能钉住"桶判据独立起作用"；按页号选文案（cur_chap
+    # 在 build 前定值，onPage 全程拿到最终章号，靠不住）
+    head = ("Chapter One Running Head", "Chapter Two Running Head")[
+        0 if canvas.getPageNumber() <= 4 else 1
+    ]
+    canvas.saveState()
+    canvas.setFont("Helvetica", 9)
+    canvas.drawRightString(W - 25 * mm, H - 15 * mm, head)
+    canvas.drawCentredString(W / 2, 12 * mm, "— %d —" % canvas.getPageNumber())
+    draw_diamond(canvas, W - 40 * mm, 40 * mm, 12 * mm, 0.4)
+    draw_diamond(canvas, 40 * mm + (canvas.getPageNumber() % 4) * 30, H - 40 * mm,
+                 12 * mm, 0.94)
+    canvas.restoreState()
+
+
 class BookDoc(BaseDocTemplate):
-    def __init__(self, name, pagesize=A4):
+    def __init__(self, name, pagesize=A4, page_decorator=on_page):
         stem = name[:-4] if name.endswith(".pdf") else name
         os.makedirs(os.path.join(OUT, stem), exist_ok=True)
         super().__init__(os.path.join(OUT, stem, stem + ".pdf"), pagesize=pagesize)
         self.cur_chap = 1
         frame = Frame(25 * mm, 20 * mm, W - 50 * mm, H - 40 * mm, id="main")
-        self.addPageTemplates([PageTemplate(id="p", frames=[frame], onPage=on_page)])
+        self.addPageTemplates([PageTemplate(id="p", frames=[frame], onPage=page_decorator)])
         colw = (W - 55 * mm) / 2
         f1 = Frame(25 * mm, 20 * mm, colw, H - 40 * mm, id="c1")
         f2 = Frame(25 * mm + colw + 5 * mm, 20 * mm, colw, H - 40 * mm, id="c2")
-        self.addPageTemplates([PageTemplate(id="two", frames=[f1, f2], onPage=on_page)])
+        self.addPageTemplates([PageTemplate(id="two", frames=[f1, f2], onPage=page_decorator)])
         self._outline_seq = 0
 
     def afterFlowable(self, flowable):
@@ -271,6 +305,49 @@ def build_nobm():
     doc.build(story)
 
 
+def build_decor():
+    # 装饰夹具：灰底代码框/摘要框（亮度判据）+ 每页同位深色水印（重复判据）
+    # + 逐页错位浅水印（亮度判据）+ 章级页眉（噪音桶口径，章内 4/4 页、
+    # 全书 4/8 页不达 60%——只有桶判据能剔）
+    doc = BookDoc("decor.pdf", page_decorator=decor_on_page)
+    gray_box = TableStyle([("BACKGROUND", (0, 0), (-1, -1), (0.93, 0.93, 0.93))])
+    code_box = Table(
+        [[Preformatted('let book = trans_epub::convert("docs/")?;\nbook.write("out.epub")?;',
+                       CODE)]],
+        colWidths=[120 * mm], style=gray_box, hAlign="LEFT")
+    summary_box = Table(
+        [[Paragraph("Gray summary box text must stay selectable text, "
+                    "not a boxed screenshot.", BODY)]],
+        colWidths=[120 * mm], style=gray_box, hAlign="LEFT")
+    story = [
+        Paragraph("Decor Chapter One", H1),
+        code_box,
+        Spacer(1, 6),
+        summary_box,
+        PageBreak(),
+        Paragraph("Page two pads chapter one so the bucket evidence reaches "
+                  "the per-chapter threshold.", BODY),
+        PageBreak(),
+        Paragraph("Page three keeps padding chapter one.", BODY),
+        PageBreak(),
+        Paragraph("Page four closes chapter one.", BODY),
+        PageBreak(),
+    ]
+    doc.cur_chap = 2
+    story += [
+        Paragraph("Decor Chapter Two", H1),
+        Paragraph("Chapter two has its own running head, so each chapter "
+                  "bucket must strip its own pattern.", BODY),
+        PageBreak(),
+        Paragraph("Chapter two page two.", BODY),
+        PageBreak(),
+        Paragraph("Chapter two page three.", BODY),
+        PageBreak(),
+        Paragraph("Chapter two page four.", BODY),
+    ]
+    doc.build(story)
+
+
 if __name__ == "__main__":
     os.makedirs(OUT, exist_ok=True)
     import tempfile
@@ -286,6 +363,7 @@ if __name__ == "__main__":
     build_cols()
     build_scan()
     build_nobm()
+    build_decor()
     multi = os.path.join(OUT, "multi")
     os.makedirs(multi, exist_ok=True)
     shutil.copy(os.path.join(OUT, "golden", "golden.pdf"), os.path.join(multi, "a.pdf"))
