@@ -12,25 +12,35 @@ const SUBSET_PREFIX_LEN: usize = 7;
 /// 等宽字体名标记（剥子集前缀 + 小写后包含判定）。
 const MONO_MARKS: [&str; 6] = ["mono", "courier", "consol", "cascadia", "menlo", "fixed"];
 
-pub(crate) fn pages(doc: &mupdf::Document) -> Result<(Vec<RawPage>, Vec<u32>), BuildError> {
+pub(crate) fn pages(doc: &mupdf::Document) -> Result<(Vec<RawPage>, Vec<u32>, u32), BuildError> {
     let count = doc
         .page_count()
         .map_err(|e| BuildError::Source(format!("pdf page count failed: {e}")))?;
     let mut out = Vec::new();
     let mut failed = Vec::new();
+    let mut garbled = 0u32;
     for i in 0..count {
         match page_of(doc, i) {
-            Ok(p) => out.push(p),
+            Ok((p, g)) => {
+                out.push(p);
+                garbled += g;
+            }
             Err(e) => {
                 let _ = e; // 细节进 warning 汇总（mod.rs 统一报 PageExtractFailed）
                 failed.push(i as u32);
             }
         }
     }
-    Ok((out, failed))
+    Ok((out, failed, garbled))
 }
 
-fn page_of(doc: &mupdf::Document, index: i32) -> Result<RawPage, String> {
+/// 乱码字形（剔除制口径，10-contracts「乱码防线」）：U+FFFD 与私用区——
+/// 源缺 ToUnicode 的豆腐块，读者无法可读，提取层剔除并计数。
+fn is_garbled(ch: char) -> bool {
+    ch == '\u{FFFD}' || matches!(ch as u32, 0xE000..=0xF8FF)
+}
+
+fn page_of(doc: &mupdf::Document, index: i32) -> Result<(RawPage, u32), String> {
     let page = doc
         .load_page(index)
         .map_err(|e| format!("load page {index}: {e}"))?;
@@ -48,11 +58,13 @@ fn page_of(doc: &mupdf::Document, index: i32) -> Result<RawPage, String> {
 
     let mut lines = Vec::new();
     let mut images = Vec::new();
+    let mut garbled = 0u32;
     for block in tp.blocks() {
         match block.r#type() {
             mupdf::text_page::TextBlockType::Text => {
                 for tl in block.lines() {
-                    let chars = collect_chars(&tl, &links);
+                    let (chars, g) = collect_chars(&tl, &links);
+                    garbled += g;
                     if !chars.is_empty() {
                         let y = tl.chars().next().map_or(0.0, |c| c.origin().y);
                         lines.push(RawLine { y, chars });
@@ -79,20 +91,28 @@ fn page_of(doc: &mupdf::Document, index: i32) -> Result<RawPage, String> {
             _ => {}
         }
     }
-    Ok(RawPage {
-        width: bounds.x1 - bounds.x0,
-        height: bounds.y1 - bounds.y0,
-        lines,
-        images,
-        links,
-    })
+    Ok((
+        RawPage {
+            width: bounds.x1 - bounds.x0,
+            height: bounds.y1 - bounds.y0,
+            lines,
+            images,
+            links,
+        },
+        garbled,
+    ))
 }
 
-fn collect_chars(tl: &mupdf::text_page::TextLine<'_>, links: &[PageLink]) -> Vec<RawChar> {
+fn collect_chars(tl: &mupdf::text_page::TextLine<'_>, links: &[PageLink]) -> (Vec<RawChar>, u32) {
     let mut out = Vec::new();
+    let mut garbled = 0u32;
     for c in tl.chars() {
         let Some(ch) = c.char() else { continue };
         if ch.is_control() && ch != '\t' {
+            continue;
+        }
+        if is_garbled(ch) {
+            garbled += 1;
             continue;
         }
         let quad = c.quad();
@@ -121,7 +141,7 @@ fn collect_chars(tl: &mupdf::text_page::TextLine<'_>, links: &[PageLink]) -> Vec
             link,
         });
     }
-    out
+    (out, garbled)
 }
 
 fn is_mono(font_name: &str) -> bool {

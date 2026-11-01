@@ -123,7 +123,7 @@ impl Frontend for PdfFrontend {
             ));
         };
         let doc = open_doc(&bytes)?;
-        let (mut pages, failed) = extract::pages(&doc)?;
+        let (mut pages, failed, garbled) = extract::pages(&doc)?;
 
         let mut book = BookDraft::default();
         let mut warns = Vec::new();
@@ -135,8 +135,9 @@ impl Frontend for PdfFrontend {
         report_failed_pages(&failed, &doc, &key, &mut rep)?;
         // 链接展平为全局编号（跨页段落拼接后仍可解析）
         let all_links = flatten_links(&mut pages);
-        // 噪音剔除 → 扫描版拒绝 → 乱码防线（顺序即口径：判定在剔除后）
-        sanitize_pages(&mut pages, &key, &mut rep)?;
+        // 噪音剔除 → 扫描版拒绝 → 乱码计数告警（乱码字形在提取层已剔除；
+        // 判定顺序即口径：扫描版判定必须在噪音剔除之后）
+        sanitize_pages(&mut pages, &key, garbled, &mut rep)?;
 
         let stats = structure::doc_stats(&pages);
         let heads = structure::HeadLevels::collect(&pages, &stats);
@@ -227,11 +228,13 @@ fn flatten_links(pages: &mut [RawPage]) -> Vec<PageLink> {
     all_links
 }
 
-/// 噪音剔除（页眉/页脚/页码）→ 扫描版拒绝 → 乱码防线。
-/// 顺序即口径：扫描版判定必须在噪音剔除之后（页眉也算字符）。
+/// 噪音剔除（页眉/页脚/页码）→ 扫描版拒绝 → 乱码计数告警。
+/// 顺序即口径：扫描版判定必须在噪音剔除之后（页眉也算字符）；
+/// 乱码字形在提取层已剔除（10-contracts「乱码防线」剔除制），这里只汇总。
 fn sanitize_pages(
     pages: &mut [RawPage],
     key: &SourceKey,
+    garbled: u32,
     rep: &mut reporter::Reporter<'_>,
 ) -> Result<(), BuildError> {
     let stripped = noise::strip(pages);
@@ -251,21 +254,11 @@ fn sanitize_pages(
             "疑似扫描版 PDF（无可提取文字）——需要 OCR 后再转换".into(),
         ));
     }
-    let garbled = pages
-        .iter()
-        .flat_map(|p| p.lines.iter())
-        .flat_map(|l| l.chars.iter())
-        .filter(|c| {
-            c.ch == '\u{FFFD}'
-                || matches!(c.ch as u32, 0xE000..=0xF8FF)
-                || (c.ch.is_control() && c.ch != '\t')
-        })
-        .count();
-    if garbled * 20 > total_chars {
+    if garbled > 0 {
         rep.report(Warning::new(
             WarningCode::PdfGarbledText,
             Some(key.clone()),
-            format!("提取文本疑似乱码（{garbled}/{total_chars} 异常字符）——源可能缺 ToUnicode 表"),
+            format!("剔除 {garbled} 处无法映射字形（源缺 ToUnicode，原会显示为乱码）"),
         ));
     }
     Ok(())
@@ -821,5 +814,54 @@ mod tests {
         );
         assert_eq!(html, r##"abcd<a href="#x">ef</a>"##, "{html}");
         assert_eq!(degraded, 0);
+    }
+
+    #[test]
+    fn sanitize_warns_garbled_count_after_scan_reject() {
+        // 剔除制乱码防线：计数 N>0 → 一条汇总 warning（顺序在扫描版判定之后）
+        let key = SourceKey::Path(RelPath::new("t.pdf").expect("valid rel path"));
+        let mut pages = vec![RawPage {
+            width: 500.0,
+            height: 800.0,
+            lines: vec![RawLine {
+                y: 100.0,
+                chars: "正文".chars()
+                    .map(|ch| RawChar { ch, x: 0.0, w: 5.0, size: 10.0, mono: false, link: None })
+                    .collect(),
+            }],
+            images: vec![],
+            links: vec![],
+        }];
+        let mut warnings = Vec::new();
+        {
+            let mut rep = reporter::Reporter::new(&mut warnings, &NoProgress);
+            sanitize_pages(&mut pages, &key, 7, &mut rep).expect("容忍轨不中止");
+        }
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert_eq!(warnings[0].code, WarningCode::PdfGarbledText);
+        assert!(warnings[0].message.contains("7 处"), "{}", warnings[0].message);
+    }
+
+    #[test]
+    fn sanitize_zero_count_emits_no_garbled_warning() {
+        let key = SourceKey::Path(RelPath::new("t.pdf").expect("valid rel path"));
+        let mut pages = vec![RawPage {
+            width: 500.0,
+            height: 800.0,
+            lines: vec![RawLine {
+                y: 100.0,
+                chars: "正文".chars()
+                    .map(|ch| RawChar { ch, x: 0.0, w: 5.0, size: 10.0, mono: false, link: None })
+                    .collect(),
+            }],
+            images: vec![],
+            links: vec![],
+        }];
+        let mut warnings = Vec::new();
+        {
+            let mut rep = reporter::Reporter::new(&mut warnings, &NoProgress);
+            sanitize_pages(&mut pages, &key, 0, &mut rep).expect("干净书零告警");
+        }
+        assert!(warnings.is_empty(), "{warnings:?}");
     }
 }

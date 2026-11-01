@@ -136,7 +136,8 @@ fn zh_book_keeps_cjk_space_discipline() {
 
 #[test]
 fn garbled_text_warns_but_does_not_abort() {
-    // 非内嵌 CID 字体（STSong）提取乱码 → 容忍轨 warning，不静默也不中止
+    // 非内嵌 CID 字体（STSong）提取乱码 → 提取层剔除 + 容忍轨 warning，
+    // 不静默也不中止（10-contracts「乱码防线」剔除制）
     let output = convert_pdf("pdf/garbled");
     assert!(
         output
@@ -147,6 +148,17 @@ fn garbled_text_warns_but_does_not_abort() {
         "{:?}",
         output.report.warnings
     );
+    // 剔除制：正文不得残留 U+FFFD / 私用区字形（读者原本会见到豆腐块）
+    for (name, _, data) in crate::support::zip_entries(&output) {
+        if name.starts_with("OEBPS/Text/") && name.ends_with(".xhtml") {
+            let s = String::from_utf8(data).expect("utf-8 chapter");
+            assert!(!s.contains('\u{FFFD}'), "{name} 残留 U+FFFD");
+            assert!(
+                !s.chars().any(|c| matches!(c as u32, 0xE000..=0xF8FF)),
+                "{name} 残留私用区字形"
+            );
+        }
+    }
 }
 
 #[test]
