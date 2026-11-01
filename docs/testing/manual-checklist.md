@@ -5,7 +5,7 @@ summary: "trans-epub 真机抽验清单：MVP 里程碑合入前全量抽验；�
 tags: [trans-epub, testing, manual-checklist, epub-readers]
 contains: [checklist]
 created: 2026-10-24
-updated: 2026-10-31
+updated: 2026-11-01
 related: ["../requirements.md", "../architecture/50-writer.md"]
 authoring_mode: ai_generated
 ---
@@ -103,6 +103,15 @@ cargo run -p trans-epub-cli -- crates/trans-epub-core/tests/fixtures/flat -o fla
 - [ ] 页面图片（含 CDN 跨源）已嵌入显示
 - [ ] 非 UTF-8 页面（meta charset）无乱码（web 样书 api 章 "Référence"）
 - [ ] 章名合理（正文 h1 优先；无 h1 时页面 title / URL 末段兜底）
+
+### pdf 源（第四前端，非扫描版真书）
+
+- [ ] 产图以印刷尺寸呈现并居中（`figure.pdf-fig` width/height 属性），不再满栏顶格；窄屏按比例收缩
+- [ ] 灰底代码框/摘要框出的是可选文字（代码块样式），不是整框截图
+- [ ] 目录页无 ◆ 菱形豆腐块（z-lib ToUnicode 污染源已剔除）、无半行文字碎图
+- [ ] 章级页眉（每章不同的 running head）不残留在正文
+- [ ] `--title` 生效（书架卡片书名 = 旗标值，而非 PDF 内嵌文件名串）
+- [ ] 表格截图/矢量插图完整（右半页区域不再丢失）且清晰（144dpi）
 
 ### 元数据与基础
 
