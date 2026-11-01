@@ -312,17 +312,12 @@ pub(crate) fn filter_decor(
 
 /// 区域裁剪 → PNG（重渲染 144dpi，扩 2pt 边）。
 fn crop_png(pixmap: &mupdf::Pixmap, rect: (f32, f32, f32, f32)) -> Result<Vec<u8>, String> {
-    let scale = RENDER_SCALE;
     let pw = pixmap.width();
     let ph = pixmap.height();
     let n = pixmap.n() as usize;
-    let x0 = ((rect.0 - 2.0) * scale).max(0.0) as usize;
-    let y0 = ((rect.1 - 2.0) * scale).max(0.0) as usize;
-    let x1 = (((rect.2 + 2.0) * scale) as usize).min(pw as usize);
-    let y1 = (((rect.3 + 2.0) * scale) as usize).min(ph as usize);
-    if x1 <= x0 || y1 <= y0 {
+    let Some((x0, y0, x1, y1)) = crop_rect_px(rect, pw as usize, ph as usize) else {
         return Err("empty region".into());
-    }
+    };
     let w = x1 - x0;
     let h = y1 - y0;
     let mut crop = mupdf::pixmap::Pixmap::new_with_w_h(
@@ -343,6 +338,26 @@ fn crop_png(pixmap: &mupdf::Pixmap, rect: (f32, f32, f32, f32)) -> Result<Vec<u8
         }
     }
     render_png(&crop)
+}
+
+/// 裁剪像素框（纯函数）：pt × [`RENDER_SCALE`]（144dpi）± 2pt 外扩，
+/// 上界 clamp 到源 pixmap；外扩后越出对侧 → None（空区域）。
+/// 渲染倍率与坐标换算必须同源——72dpi 渲染配 144dpi 坐标曾把右半页
+/// 区域全部静默丢弃（decor 夹具暴露）。
+fn crop_rect_px(
+    rect: (f32, f32, f32, f32),
+    pw: usize,
+    ph: usize,
+) -> Option<(usize, usize, usize, usize)> {
+    let scale = RENDER_SCALE;
+    let x0 = ((rect.0 - 2.0) * scale).max(0.0) as usize;
+    let y0 = ((rect.1 - 2.0) * scale).max(0.0) as usize;
+    let x1 = (((rect.2 + 2.0) * scale) as usize).min(pw);
+    let y1 = (((rect.3 + 2.0) * scale) as usize).min(ph);
+    if x1 <= x0 || y1 <= y0 {
+        return None;
+    }
+    Some((x0, y0, x1, y1))
 }
 
 #[cfg(test)]
@@ -412,6 +427,194 @@ mod tests {
             .collect();
         let (kept, skipped) = filter_decor(pages, 5);
         assert_eq!(skipped, 5, "浅色水印全靠亮度带剔除");
+        assert!(kept.iter().all(|v| v.is_empty()));
+    }
+}
+
+#[cfg(test)]
+mod geometry_tests {
+    use super::super::{RawChar, RawImage, RawLine};
+    use super::*;
+
+    fn region(rect: (f32, f32, f32, f32), min_band: u8) -> Region {
+        Region {
+            rect,
+            kind: RegionKind::Vector,
+            png: vec![],
+            min_band,
+        }
+    }
+
+    fn grid(w: usize, h: usize, cells: &[(usize, usize, u8)]) -> Grid {
+        let mut c = vec![false; w * h];
+        let mut band = vec![8u8; w * h];
+        for &(x, y, b) in cells {
+            c[y * w + x] = true;
+            band[y * w + x] = b;
+        }
+        Grid {
+            w,
+            h,
+            cells: c,
+            band,
+        }
+    }
+
+    #[test]
+    fn crop_rect_px_scales_pads_and_clamps() {
+        // A4 144dpi：pw=1192, ph=1689
+        assert_eq!(
+            crop_rect_px((440.0, 694.0, 516.0, 763.0), 1192, 1689).unwrap(),
+            (876, 1384, 1036, 1530)
+        );
+        // 左上贴边：外扩截到 0
+        assert_eq!(
+            crop_rect_px((0.0, 0.0, 10.0, 10.0), 1192, 1689).unwrap(),
+            (0, 0, 24, 24)
+        );
+        // 右溢出：x1 clamp 到 pw（曾因 72dpi 源配 144dpi 坐标把这类区域整体丢弃）
+        assert_eq!(
+            crop_rect_px((500.0, 100.0, 700.0, 200.0), 1192, 1689).unwrap(),
+            (996, 196, 1192, 404)
+        );
+        // 完全越出 → 空区域
+        assert!(crop_rect_px((700.0, 100.0, 800.0, 200.0), 1192, 1689).is_none());
+    }
+
+    #[test]
+    fn dominant_band_takes_lower_band_on_tie() {
+        // 并列取较低带（确定性）——变异 >= 即红
+        assert_eq!(dominant_band(&[0, 0, 3, 3, 0, 0, 0, 0]), 2);
+        assert_eq!(dominant_band(&[1, 0, 0, 0, 9, 0, 0, 0]), 4);
+        assert_eq!(dominant_band(&[0; 8]), 8, "无 painted → 8");
+    }
+
+    #[test]
+    fn text_image_mask_covers_glyph_box_and_excludes_region_images() {
+        // 字符框 = (x, y-0.8×size, x+w, y+0.25×size)，px 边界 floor/ceil
+        let line = RawLine {
+            y: 100.0,
+            chars: vec![RawChar {
+                ch: 'A',
+                x: 10.0,
+                w: 5.0,
+                size: 10.4,
+                mono: false,
+                link: None,
+            }],
+        };
+        let images = vec![
+            RawImage {
+                x0: 50.0,
+                y0: 150.0,
+                x1: 60.0,
+                y1: 160.0,
+                data: vec![],
+                region: false,
+            },
+            RawImage {
+                x0: 70.0,
+                y0: 150.0,
+                x1: 80.0,
+                y1: 160.0,
+                data: vec![],
+                region: true,
+            },
+        ];
+        let page = RawPage {
+            width: 100.0,
+            height: 200.0,
+            lines: vec![line],
+            images,
+            links: vec![],
+        };
+        let masked = text_image_mask(&page, 100, 200, 1.0, 1.0);
+        // 上沿：100 - 0.8×10.4 = 91.68 → floor 91（变异 0.7 即失守）
+        assert!(masked[91 * 100 + 12], "字符框上沿应掩");
+        // 下沿：100 + 0.25×10.4 = 102.6 → ceil 103，行 103 不掩（变异 0.25→0.3 即失守）
+        assert!(masked[102 * 100 + 14], "字符框下沿内应掩");
+        assert!(!masked[103 * 100 + 12], "框外一行不应掩");
+        assert!(!masked[95 * 100 + 9], "字符框左侧不应掩");
+        assert!(!masked[95 * 100 + 16], "字符框右侧不应掩");
+        // 嵌入图（region=false）掩、区域截图（region=true）不掩
+        assert!(masked[155 * 100 + 55], "嵌入图应掩");
+        assert!(!masked[155 * 100 + 75], "区域截图不掩（差分面要看见它）");
+    }
+
+    #[test]
+    fn components_split_on_diagonal_and_track_min_band() {
+        // (0,0)(1,0) 一片、(3,0)(3,1) 一片：(0,0) 与 (1,1) 对角不连通
+        let g = grid(5, 4, &[(0, 0, 7), (1, 0, 3), (3, 0, 5), (3, 1, 5)]);
+        let comps = components(&g);
+        assert_eq!(comps.len(), 2, "4 邻连通：对角不相连: {comps:?}");
+        assert_eq!(comps[0].0, (0, 0, 2, 1), "bbox 右下开区间");
+        assert_eq!(comps[0].1, 3, "组件内主导带取最小");
+        assert_eq!(comps[1].0, (3, 0, 4, 2));
+        // 上下相邻即连通
+        let g2 = grid(3, 3, &[(1, 0, 7), (1, 1, 7), (1, 2, 7)]);
+        assert_eq!(components(&g2).len(), 1);
+        assert_eq!(components(&g2)[0].0, (1, 0, 2, 3));
+    }
+
+    #[test]
+    fn classify_needs_two_h_and_two_v_full_runs() {
+        // 两条横线（7/10 格）+ 两条竖线（4/4 格）→ 表格；7 ≥ 0.7×10 恰过线
+        let cells = |row_runs: bool| -> Vec<(usize, usize, u8)> {
+            let mut v = vec![];
+            for y in [1usize, 4] {
+                for x in 0..7 {
+                    v.push((x, y, 0));
+                }
+            }
+            if row_runs {
+                // 竖线铺满全高（6/6 ≥ 0.7×6），横线 7/10 恰达 0.7×10
+                for y in 0..6 {
+                    v.push((0, y, 0));
+                    v.push((6, y, 0));
+                }
+            }
+            v
+        };
+        let table = grid(10, 6, &cells(true));
+        assert!(matches!(classify(&table, 0, 0, 10, 6), RegionKind::Table));
+        // 只有横线 → 矢量
+        let rows_only = grid(10, 6, &cells(false));
+        assert!(matches!(
+            classify(&rows_only, 0, 0, 10, 6),
+            RegionKind::Vector
+        ));
+        // 6/10 格的横线不达 LINE_RUN（0.7×10≈7）——变异 0.7→0.6 即红
+        let mut short = vec![];
+        for y in [1usize, 4] {
+            for x in 0..6 {
+                short.push((x, y, 0));
+            }
+        }
+        for y in 0..6 {
+            short.push((0, y, 0));
+            short.push((5, y, 0));
+        }
+        let g6 = grid(10, 6, &short);
+        assert!(
+            matches!(classify(&g6, 0, 0, 10, 6), RegionKind::Vector),
+            "6/10 格横线不应判表格线"
+        );
+    }
+
+    #[test]
+    fn filter_decor_edge_bands_and_threshold() {
+        // band 6 恰达浅底阈值（LIGHT_BAND=6）：>= 与 > 的变异即红
+        let one = vec![vec![region((100.0, 100.0, 200.0, 140.0), 6)]];
+        let (kept, skipped) = filter_decor(one, 1);
+        assert_eq!(skipped, 1, "band 6 应判浅底");
+        assert!(kept[0].is_empty());
+        // 3 页同位深色区域：阈值 max(3, ceil(1.8))=3，3 次恰达——max(3→4)、
+        // >= → > 的变异即红
+        let same = (0..3)
+            .map(|_| vec![region((50.0, 50.0, 90.0, 90.0), 0)])
+            .collect();
+        let (kept, skipped) = filter_decor(same, 3);
+        assert_eq!(skipped, 3, "同位 3/3 页应达重复阈值");
         assert!(kept.iter().all(|v| v.is_empty()));
     }
 }

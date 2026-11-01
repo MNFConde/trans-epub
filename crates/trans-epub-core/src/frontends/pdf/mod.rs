@@ -913,4 +913,106 @@ mod tests {
         }
         assert!(warnings.is_empty(), "{warnings:?}");
     }
+
+    #[test]
+    fn assign_slices_eps_keeps_preheading_line_in_previous_chapter() {
+        // 同页两章起点 y=10/50：EPS 0.5 使 ch0 切片到 9.5——y=9.8 的行归
+        // ch0（变异 EPS→0 即把该行丢出所有切片）
+        let mk = |y: f32, text: &str| RawLine {
+            y,
+            chars: text
+                .chars()
+                .map(|ch| RawChar {
+                    ch,
+                    x: 0.0,
+                    w: 5.0,
+                    size: 10.0,
+                    mono: false,
+                    link: None,
+                })
+                .collect(),
+        };
+        let pages = vec![RawPage {
+            width: 500.0,
+            height: 800.0,
+            lines: vec![mk(9.8, "edge"), mk(60.0, "tail")],
+            images: vec![],
+            links: vec![],
+        }];
+        let ranges = vec![
+            Range {
+                title: "a".into(),
+                page: 0,
+                y: 10.0,
+            },
+            Range {
+                title: "b".into(),
+                page: 0,
+                y: 50.0,
+            },
+        ];
+        let out = assign_slices(&pages, &ranges);
+        let texts = |sl: &Vec<(u32, structure::PageSlice<'_>)>| -> Vec<String> {
+            sl.iter()
+                .flat_map(|(_, s)| s.lines.iter())
+                .map(|l| restore::line_text(&l.chars).text)
+                .collect()
+        };
+        assert_eq!(texts(&out[0]), ["edge"], "EPS 外扩把起点前一行留给前章");
+        assert_eq!(texts(&out[1]), ["tail"]);
+    }
+
+    #[test]
+    fn resolve_link_72pt_tolerance_boundary_and_cross_chapter() {
+        let heads = vec![
+            HeadPos {
+                page: 0,
+                y: 100.0,
+                chapter: 0,
+                slug: "h0".into(),
+            },
+            HeadPos {
+                page: 0,
+                y: 300.0,
+                chapter: 1,
+                slug: "h1".into(),
+            },
+        ];
+        let mk = |y: f32| PageLink {
+            rect: (0.0, 0.0, 10.0, 10.0),
+            kind: LinkKind::Goto {
+                page: 0,
+                y: Some(y),
+            },
+        };
+        // 恰好 72pt 差：闭区间内（变异 <= → < 即红）
+        let links = vec![mk(172.0)];
+        assert_eq!(
+            resolve_link(&links, 0, 0, &heads).as_deref(),
+            Some("#h0"),
+            "72pt 恰达容差应解析"
+        );
+        // 超差
+        let links = vec![mk(173.0)];
+        assert_eq!(resolve_link(&links, 0, 0, &heads), None);
+        // 同页异章标题不指（chapter 过滤；300-72=228 恰达但属 ch1）
+        let links = vec![mk(228.0)];
+        assert_eq!(resolve_link(&links, 0, 0, &heads), None);
+    }
+
+    #[test]
+    fn inline_html_adjacent_spans_advance_position() {
+        let mut degraded = 0usize;
+        let html = inline_html(
+            "abcd",
+            &[(0, 2, 7), (2, 4, 7)],
+            &|_: u32| -> Option<String> { Some("#x".to_string()) },
+            &mut degraded,
+        );
+        assert_eq!(
+            html, r##"<a href="#x">ab</a><a href="#x">cd</a>"##,
+            "紧邻跨度无缝衔接（pos 推进钉子）: {html}"
+        );
+        assert_eq!(degraded, 0);
+    }
 }
