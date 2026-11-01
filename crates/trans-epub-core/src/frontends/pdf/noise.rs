@@ -207,6 +207,33 @@ mod tests {
     }
 
     #[test]
+    fn chapter_start_page_belongs_to_new_bucket() {
+        // 10 页、起点 5、模式只在 5/6/7 三页：起点页归新章桶（<=）时落桶 1
+        //（5 页、阈值 3，3 恰达剔除）；若归前桶（<）则打散成 1+2、两桶都不
+        // 达阈且全书 3<6——变异 <= → < 即红
+        let mut pages = (0..10)
+            .map(|i| {
+                let lines = if (5..8).contains(&i) {
+                    vec![line(40.0, "Split Head"), line(400.0, "Body stays")]
+                } else {
+                    vec![line(400.0, "Body stays")]
+                };
+                page(842.0, lines)
+            })
+            .collect::<Vec<_>>();
+        let stripped = strip(&mut pages, &[5]);
+        assert_eq!(stripped, 3, "起点页所在新桶 3/5 页恰达阈值: {stripped}");
+        for p in pages.iter() {
+            let texts: Vec<String> = p
+                .lines
+                .iter()
+                .map(|l| super::super::restore::line_text(&l.chars).text)
+                .collect();
+            assert_eq!(texts, ["Body stays".to_string()], "{texts:?}");
+        }
+    }
+
+    #[test]
     fn chapter_bucket_strips_per_chapter_header() {
         // 6 页两章（起点 3）：各章页眉只在本章出现 3 次 = max(3, ceil(1.8))=2 ✓，
         // 全书各 3 次 < 全书阈值 max(3, ceil(3.6))=4——只有桶判据能剔；
