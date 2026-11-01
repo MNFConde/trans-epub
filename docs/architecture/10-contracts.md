@@ -136,14 +136,15 @@ pub struct LoadEnv<'a> {
 - **引擎（拍板实证）**：`mupdf` 0.7（messense/mupdf-rs，捆绑 MuPDF 1.27.1 C 源，`default-features = false`——关掉 system-fonts 即无 fontconfig 系统依赖，自包含 C 构建）。依据：AGPL-3.0 与项目同源（ADR 0012）；结构化文本逐字符给出 `char/origin/size/font`（字号/等宽聚类与 XY-cut 的数据面全齐）+ `links()`（URI 与已解析 GoTo dest）+ `to_pixmap`（区域截图）+ `outlines()`（书签树）+ 嵌入图原字节提取。`pdfium-render` 否决：六发布目标各带动态库且 musl 双目标无预编译 .so。构建代价（已实证）：构建期 bindgen → 各平台需 libclang（开发机自装；GitHub runner 预装 LLVM）；Windows 走 MSBuild、Linux 自 make；`Document::from_bytes` 直收字节无需临时文件。
 - **probe**：Vfs 源中恰好一个 `.pdf` 文件 → `Matched { kind: "pdf" }`；0 个或 ≥2 个 → NoMatch。Outline = 书签树（无书签单项；解析失败降级单项并收 warning）；probe 不解析页面内容。
 - **章节划分**：书签顶层项 = 章（`down` 子树 → TocItem 嵌套），目标页即章起点（XYZ/FitH dest 携带 y 时页内切分，否则整页归新章）；章内标题仍由字号聚类生成。无书签 → 单章，题取 metadata title（空或 `"(anonymous)"` 回退文件名 stem）。`Chapter.source` 一律 = PDF 文件的 `SourceKey::Path`。
+- **元数据优先级（2026-11-01 定稿，pdf 特有）**：title/作者/描述取**配置非空值优先**（CLI flag 与 TOML 同字段，flag 后写胜出），回落 PDF 内嵌元数据，再回落文件名 stem。与 md 前端（front matter > 配置）反序：md front matter 是策展元数据，pdf 内嵌 Title 惯用文件名（z-lib 类源即文件名全串），不可作权威。
 - **文字复原**：相邻字符 x 间隙 > 0.25×字号 → 插一个空格（两侧任一 CJK 不插）；行尾连字符 + 次行首小写字母 → 去连字符拼接且不补空格；U+FB00–FB06 连字规范化（ﬁ→fi 等）；拼接处 CJK 对 CJK/CJK 对标点不补空格。
-- **噪音剔除**：页顶带（y < 8% 页高）/ 页底带（y > 92% 页高）内行的规范化文本（数字 → `#`、空白压缩）跨页出现次数 ≥ max(3, 60% 页数) → 判页眉/页脚/页码剔除；总页数 < 3 不启用（证据不足）。剔除量汇总一条 warning，不逐行刷屏。
-- **结构重建**：标题 = 字号相对聚类（正文号 = 按字符数加权众数、0.1 pt 档；候选 = size ≥ 正文×1.15 的短单行；候选档位从大到小映射 h1/h2/h3）；代码块 = 等宽字体名（剥 `XXXXXX+` 子集前缀后不区分大小写含 mono/courier/consol 等）连续行合并 `<pre><code>`；阅读顺序 = XY-cut（横竖交替递归，间隙阈值钉死）；图形区域 = 渲染差分（页 pixmap vs 文字 quad 粗网格掩码的连通域）——横竖长直线占比高判表格 → 区域截图 + 放弃语义重建，否则判矢量插图 → 区域截图；两者都渲染位图入 assets。嵌入图提取：mupdf-rs 无原字节流出口（仅 `image.to_pixmap()`），实现为**重渲染 PNG**——同版本渲染确定性成立；跨平台字节一致由发布自举烟测实证，若漂移则 golden 书去图并降级为行为测试盖（预案）。
+- **噪音剔除**：页顶带（y < 8% 页高）/ 页底带（y > 92% 页高）内行的规范化文本（数字 → `#`、空白压缩）跨页出现次数 ≥ max(3, 60% 页数)，**或**在单个章界桶内出现次数 ≥ max(3, 60% 桶页数)（有书签时按顶层书签页界切桶——章级页眉全书占比低，需桶内证据补位；2026-11-01 增桶口径，桶证据与全书证据取并集）→ 判页眉/页脚/页码剔除；总页数 < 3 不启用（证据不足）。剔除量汇总一条 warning，不逐行刷屏。
+- **结构重建**：标题 = 字号相对聚类（正文号 = 按字符数加权众数、0.1 pt 档；候选 = size ≥ 正文×1.15 的短单行；候选档位从大到小映射 h1/h2/h3）；代码块 = 等宽字体名（剥 `XXXXXX+` 子集前缀后不区分大小写含 mono/courier/consol 等）连续行合并 `<pre><code>`；阅读顺序 = XY-cut（横竖交替递归，间隙阈值钉死）；图形区域 = 渲染差分（页 pixmap vs 文字 quad 粗网格掩码的连通域）——横竖长直线占比高判表格 → 区域截图 + 放弃语义重建，否则判矢量插图 → 区域截图；两者都渲染位图入 assets。**装饰过滤（2026-11-01 增，先于落位）**：组件内全部 painted 格子的主导亮度带 ≥ 192/255（浅底纹/浅色水印——OSTEP 类灰底代码框、章首浅底摘要框）或规范化矩形（8pt 格取整）跨页出现 ≥ max(3, 60% 页数)（页花饰/每页同位水印，含深色）→ 判装饰剔除不截图，正文文字照常从掩码面提取；剔除量汇总一条 warning。嵌入图提取：mupdf-rs 无原字节流出口（仅 `image.to_pixmap()`），实现为**重渲染 PNG**——同版本渲染确定性成立；跨平台字节一致由发布自举烟测实证，若漂移则 golden 书去图并降级为行为测试盖（预案）。
 - **链接**：URI annotation 原样保留 `<a href>`；GoTo 目标尽力解析为书内锚点（目标页 + y → 所在章的标题 slug），失败降级纯文本。
-- **乱码防线**：全文控制字符（除制表/换行/回车）+ U+FFFD + 私用区占比 > 5% → warning（容忍轨，不静默产出坏书）。
+- **乱码防线**：U+FFFD 与私用区字形在提取层即剔除（控制字符原就丢弃；2026-11-01 从"占比 > 5% 告警"改**剔除制**，码仍 `pdf-garbled-text`——同根因：源缺 ToUnicode，读者本会见到豆腐块），剔除量汇总一条 warning；剔除后可提取字符归 0 的纯乱码书落扫描版致命轨。
 - **扫描版拒绝**：噪音剔除后正文可提取字符数为 0 → `BuildError` 致命轨"疑似扫描版需 OCR"，不静默出空书（页眉/页脚也算字符，故判定必须在噪音剔除之后）。
 - **确定性**：同一 PDF 字节 → 同一 EPUB 字节。全部判定在固定序结构上（BTreeMap / 排序向量），浮点比较一律 `total_cmp` + 固定阈值；golden 书不设重渲染区域（位图路径由行为测试盖，规避跨平台光栅化字节差进 golden）。
-- **WarningCode 扩码（5，只增不改）**：`pdf-garbled-text` / `pdf-table-skipped` / `pdf-vector-rasterized` / `pdf-noise-stripped` / `pdf-link-degraded`；扫描版拒绝走致命轨不是 warning。每个启发式至少一条测试；fixture PDF 语料入库 `fixtures/pdf/`（生成脚本 `scripts/gen-pdf-fixtures.py`，reportlab invariant 模式）。
+- **WarningCode 扩码（6，只增不改）**：`pdf-garbled-text`（2026-11-01 语义细化为剔除制，码名不变）/ `pdf-table-skipped` / `pdf-vector-rasterized` / `pdf-noise-stripped` / `pdf-link-degraded` / `pdf-decor-skipped`（装饰区域剔除）；扫描版拒绝走致命轨不是 warning。每个启发式至少一条测试；fixture PDF 语料入库 `fixtures/pdf/`（生成脚本 `scripts/gen-pdf-fixtures.py`，reportlab invariant 模式）。
 - **义务清单执行差异**：干净 HTML 天然成立（重排产物）；heading id 走 slug 去重同算法；单页提取失败 → warning 跳过该页继续（义务 5）。
 
 ## IR 枢轴：BookDraft

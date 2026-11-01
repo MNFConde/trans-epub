@@ -71,7 +71,7 @@ EPUB 内部路径规则集中在 `writer::paths` 模块单点定义，link-rewri
 
 差异化所在的"EPUB 成书质量"，很大一半落在这里：
 
-- **base.css**：中性亮色排版基线——正文/标题/引用/表格/图片自适应（`max-width:100%`）；代码块轻底色 + 边框 + padding（与正文纸面拉开区分，MVP1 真机观察 1）；含暗色适配块。
+- **base.css**：中性亮色排版基线——正文/标题/引用/表格/图片自适应（`max-width:100%`）；代码块轻底色 + 边框 + padding（与正文纸面拉开区分，MVP1 真机观察 1）；pdf 前端产图统一 `figure.pdf-fig` 包裹 + width/height 印刷尺寸属性（区域 rect 1pt=1px），CSS `max-width:100%; height:auto` 收缩兜底 + 居中（2026-11-01 增）——大图不超栏、观感贴原书；含暗色适配块。
 - **code.css**：`pre`/`code` 基础样式 + 代码字体链（具体名优先，泛型 monospace 兜底；内嵌字体时族名插链首）+ `pre { white-space: pre-wrap; word-break: break-word; }`（pre-wrap 默认，ADR-0007）+ syntect 主题配色——亮色主题 CSS 平铺 + 暗色主题包在 `@media (prefers-color-scheme: dark)` 里；span class 带 `syn-` 前缀防与书内 CSS 冲突。主题 CSS 由 syntect 运行时生成（`OnceLock` 缓存，同一 syntect 版本字节确定），主题名可配、未知名回落默认。
 - **admonition.css**：GitHub 风格提示色块（note/tip/important/warning/caution 五色，亮暗两套）。
 - **extra.css**：`ThemeCfg.extra_css` 原样追加，选择器优先级天然靠后（用户叠加不改内置主题）。
