@@ -123,7 +123,12 @@ impl Frontend for PdfFrontend {
             ));
         };
         let doc = open_doc(&bytes)?;
-        let (mut pages, failed, garbled) = extract::pages(&doc)?;
+        let (mut pages, failed, garbled, extract_diag) = extract::pages(&doc)?;
+        if let Some(d) = env.diag.as_ref() {
+            for line in &extract_diag {
+                d(line);
+            }
+        }
 
         let mut book = BookDraft::default();
         let mut warns = Vec::new();
