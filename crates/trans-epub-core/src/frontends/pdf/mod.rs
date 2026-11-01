@@ -143,8 +143,10 @@ impl Frontend for PdfFrontend {
         let stats = structure::doc_stats(&pages);
         let heads = structure::HeadLevels::collect(&pages, &stats);
 
+        // 嵌入位图高度过滤（页码/圈号/文字条带）→ 计数并入非内容图形汇总
+        let small_imgs = filter_small_images(&mut pages);
         // 图形区域（表格/矢量）→ 截图追加进 images（差分时按图掩掉）
-        detect_regions(&doc, &mut pages, &key, &mut rep);
+        detect_regions(&doc, &mut pages, small_imgs, &key, &mut rep);
 
         // 图片资产：`{dir}{stem}.assets/img-{page:03}-{seq:03}.img`
         //（.img 后缀交 writer 单点魔数嗅探定 mime/输出扩展名）
@@ -280,10 +282,25 @@ fn sanitize_pages(
     Ok(())
 }
 
+/// 嵌入位图高度过滤（10-contracts「嵌入图过滤」）：放置高度 ≤ 32pt（约
+/// 三行正文）的嵌入图判非内容图剔除——z-lib 类源把页码/项目符号/文字行
+/// 光栅化成微型与细长位图。返回剔除数；区域截图路线不受影响。
+fn filter_small_images(pages: &mut [RawPage]) -> usize {
+    const MAX_H: f32 = 32.0;
+    let mut dropped = 0usize;
+    for page in pages.iter_mut() {
+        let before = page.images.len();
+        page.images.retain(|img| img.region || img.y1 - img.y0 > MAX_H);
+        dropped += before - page.images.len();
+    }
+    dropped
+}
+
 /// 图形区域检测（表格/矢量）→ 截图追加进 images + 汇总 warning。
 fn detect_regions(
     doc: &mupdf::Document,
     pages: &mut [RawPage],
+    small_imgs: usize,
     key: &SourceKey,
     rep: &mut reporter::Reporter<'_>,
 ) {
@@ -327,11 +344,14 @@ fn detect_regions(
             });
         }
     }
-    if decor_skipped > 0 {
+    let dropped = decor_skipped + small_imgs;
+    if dropped > 0 {
         rep.report(Warning::new(
             WarningCode::PdfDecorSkipped,
             Some(key.clone()),
-            format!("{decor_skipped} 处装饰区域剔除（浅底纹/同位水印），文字照常提取"),
+            format!(
+                "{dropped} 处非内容图形剔除（装饰区域/实心文字框/微型与条带位图），文字照常提取"
+            ),
         ));
     }
     if table_shots > 0 {
@@ -912,6 +932,31 @@ mod tests {
             sanitize_pages(&mut pages, &key, 0, &[], &mut rep).expect("干净书零告警");
         }
         assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    #[test]
+    fn filter_small_images_drops_only_short_embedded() {
+        // 高度过滤口径（10-contracts「嵌入图过滤」）：h ≤ 32pt 的嵌入位图剔
+        // （z-lib 类页码/圈号/文字条带），h=33 边界留、区域截图路线不受影响
+        let img = |h: f32, region: bool| RawImage {
+            x0: 0.0,
+            y0: 0.0,
+            x1: 100.0,
+            y1: h,
+            data: vec![],
+            region,
+        };
+        let mut pages = vec![RawPage {
+            width: 500.0,
+            height: 800.0,
+            lines: vec![],
+            images: vec![img(32.0, false), img(33.0, false), img(10.0, true)],
+            links: vec![],
+        }];
+        let dropped = filter_small_images(&mut pages);
+        assert_eq!(dropped, 1, "仅 h≤32 的嵌入图被剔");
+        let hs: Vec<f32> = pages[0].images.iter().map(|i| i.y1 - i.y0).collect();
+        assert_eq!(hs, vec![33.0, 10.0], "h=33 与区域截图必须保留");
     }
 
     #[test]
