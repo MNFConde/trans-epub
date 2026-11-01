@@ -3,4 +3,5 @@
 pub mod atomic_write;
 pub mod convert;
 pub mod crawl;
+pub mod diag;
 pub mod warning_mirror;

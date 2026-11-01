@@ -6,10 +6,11 @@
 //! 已有组件零改动。I/O 全部经 [`Io`] 注入，core 不自建任何 I/O。
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use trans_epub_contract::config::ResolvedConfig;
 use trans_epub_contract::error::BuildError;
-use trans_epub_contract::frontend::{Frontend, LoadEnv, Outline, Probe};
+use trans_epub_contract::frontend::{DiagSink, Frontend, LoadEnv, Outline, Probe};
 use trans_epub_contract::ir::AssetData;
 use trans_epub_contract::progress::ProgressSink;
 use trans_epub_contract::source::{Fetcher, Source};
@@ -36,6 +37,9 @@ pub struct Converter {
     /// 顺序 = 执行顺序（顺序契约见 20-core.md 的表）。
     passes: Vec<Box<dyn Pass>>,
     writer: Box<dyn Writer>,
+    /// 维测日志 sink（None = 关闭）：pass 耗时行 + 前端诊断行，
+    /// 与 warning 通道完全独立（10-contracts「LoadEnv.diag」）。
+    diag: Option<DiagSink>,
 }
 
 impl Default for Converter {
@@ -62,6 +66,7 @@ impl Converter {
                 Box::new(Fonts),
             ],
             writer: Box::new(Epub3Writer),
+            diag: None,
         }
     }
 
@@ -80,6 +85,12 @@ impl Converter {
     /// 替换 writer（新输出格式扩展点）。
     pub fn with_writer(mut self, writer: Box<dyn Writer>) -> Self {
         self.writer = writer;
+        self
+    }
+
+    /// 装配维测日志 sink（`--diag` / `TRANS_EPUB_DIAG` 由壳层决定）。
+    pub fn with_diag(mut self, sink: DiagSink) -> Self {
+        self.diag = Some(sink);
         self
     }
 
@@ -123,6 +134,7 @@ impl Converter {
             &LoadEnv {
                 config,
                 progress: io.progress.as_ref(),
+                diag: self.diag.clone(),
             },
         )?;
 
@@ -145,7 +157,12 @@ impl Converter {
                 stats: &mut stats,
                 reporter: Reporter::new(&mut pass_warnings, io.progress.as_ref()),
             };
+            let started = Instant::now();
             pass.run(&mut dom, &mut ctx)?;
+            if let Some(diag) = &self.diag {
+                let ms = started.elapsed().as_millis();
+                diag(&format!("pass {} {}ms", pass.name(), ms));
+            }
             dom.warnings.append(&mut pass_warnings);
         }
 

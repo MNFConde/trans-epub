@@ -23,6 +23,7 @@ fuzz_target!(|data: &[u8]| {
         &LoadEnv {
             config: &ResolvedConfig::default(),
             progress: &NoProgress,
+            diag: None,
         },
     );
 });

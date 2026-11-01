@@ -5,6 +5,8 @@
 //! 完整 BookDraft。前端优先级 = Converter 注册顺序（默认
 //! mdbook → md → web），多命中取第一个，其余作为信息呈现。
 
+use std::sync::Arc;
+
 use serde::Serialize;
 
 use crate::config::ResolvedConfig;
@@ -12,6 +14,11 @@ use crate::error::{BuildError, Warning};
 use crate::ir::{BookDraft, SourceKey};
 use crate::progress::ProgressSink;
 use crate::source::Source;
+
+/// 维测日志 sink（10-contracts「LoadEnv.diag」）：core 逐行推送诊断
+/// 行，壳层决定落盘/呈现。与 [`ProgressSink::warning`] 完全独立——
+/// diag 不进 report、不参与任何判定；`None` 时调用点短路零开销。
+pub type DiagSink = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// 源归一器：把一种源格式归一为 [`BookDraft`]（前端义务清单见
 /// docs/architecture/10-contracts.md）。
@@ -55,4 +62,6 @@ pub struct OutlineItem {
 pub struct LoadEnv<'a> {
     pub config: &'a ResolvedConfig,
     pub progress: &'a dyn ProgressSink,
+    /// 维测日志通道（None = 关闭）：诊断行只进壳层日志，绝不进 warnings。
+    pub diag: Option<DiagSink>,
 }

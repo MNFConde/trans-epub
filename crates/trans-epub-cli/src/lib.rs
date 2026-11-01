@@ -16,7 +16,7 @@ use clap::{Args, Parser, Subcommand};
 use indicatif::{ProgressBar, ProgressDrawTarget, ProgressStyle};
 use trans_epub_core::contract::config::ResolvedConfig;
 use trans_epub_core::contract::error::{BuildError, Warning};
-use trans_epub_core::contract::frontend::OutlineItem;
+use trans_epub_core::contract::frontend::{DiagSink, OutlineItem};
 use trans_epub_core::contract::progress::ProgressSink;
 use trans_epub_core::contract::source::{FileEntry, RelPath, Source, Vfs, VfsError};
 use trans_epub_core::contract::writer::BuildReport;
@@ -135,6 +135,9 @@ pub struct CommonArgs {
     /// 静默：不输出进度与文本报告
     #[arg(short = 'q', long)]
     pub quiet: bool,
+    /// 维测日志：诊断行写 <输出>.diag.log（也可用 TRANS_EPUB_DIAG=1）
+    #[arg(long)]
+    pub diag: bool,
 }
 
 #[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -196,26 +199,24 @@ fn run_convert(path: &Path, common: &CommonArgs) -> Result<u8, String> {
 
     let vfs = FsVfs::new(path).map_err(|e| format!("open input: {e}"))?;
     let source = Source::Vfs(Arc::new(vfs));
-    let converter = Converter::new();
 
     if common.dry_run {
+        let converter = Converter::new();
         return dry_run(&converter, &source, &config);
     }
 
+    let out_path = default_output(path, common.output.as_deref());
+    let converter = match diag_sink(common, &out_path) {
+        Some(sink) => Converter::new().with_diag(sink),
+        None => Converter::new(),
+    };
     let progress = Arc::new(TerminalProgress::new(common.quiet));
     let fetcher = PoliteFetcher::with_max_bytes(config.assets.max_file_bytes);
     let io = Io {
         fetcher: Arc::new(fetcher),
         progress: progress.clone(),
     };
-    finish_convert(
-        &converter,
-        source,
-        &config,
-        common,
-        &default_output(path, common.output.as_deref()),
-        &io,
-    )
+    finish_convert(&converter, source, &config, common, &out_path, &io)
 }
 
 // ---------------------------------------------------------------------------
@@ -275,8 +276,11 @@ fn run_crawl(args: &CrawlArgs) -> Result<u8, String> {
     }
 
     let source = Source::Pages(std::mem::take(&mut discovered.pages));
-    let converter = Converter::new();
     let out_name = default_output(Path::new(&args.start), args.common.output.as_deref());
+    let converter = match diag_sink(&args.common, &out_name) {
+        Some(sink) => Converter::new().with_diag(sink),
+        None => Converter::new(),
+    };
     let io = Io {
         fetcher: Arc::new(fetcher),
         progress: progress.clone(),
@@ -545,6 +549,30 @@ fn default_output(input: &Path, explicit: Option<&Path>) -> PathBuf {
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "book".to_string());
     PathBuf::from(format!("{stem}.epub"))
+}
+
+/// 维测日志 sink（60-cli.md 职责 8）：`--diag` 旗标或 `TRANS_EPUB_DIAG=1`
+/// 开启；逐行追加写 `<输出>.diag.log` 旁名。日志**非原子写**——正式路径
+/// 原子口径只保护 `.epub`，日志是排查看的东西，进程死留半截无妨。
+/// 关闭返回 None（core 侧零开销、磁盘零文件）。
+fn diag_sink(common: &CommonArgs, out_path: &Path) -> Option<DiagSink> {
+    let enabled = common.diag || std::env::var("TRANS_EPUB_DIAG").ok().as_deref() == Some("1");
+    if !enabled {
+        return None;
+    }
+    let log_path = PathBuf::from(format!("{}.diag.log", out_path.display()));
+    let file = match std::fs::File::create(&log_path) {
+        Ok(f) => Mutex::new(f),
+        Err(e) => {
+            eprintln!("trans-epub: diag log {log_path:?}: {e}");
+            return None;
+        }
+    };
+    Some(Arc::new(move |line: &str| {
+        if let Ok(mut f) = file.lock() {
+            let _ = writeln!(f, "{line}");
+        }
+    }))
 }
 
 // ---------------------------------------------------------------------------

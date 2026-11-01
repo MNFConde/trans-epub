@@ -685,6 +685,7 @@ mod tests {
                 ..ResolvedConfig::default()
             },
             progress: &NoProgress,
+            diag: None,
         };
         WebFrontend
             .load(&Source::Pages(pages.to_vec()), &env)

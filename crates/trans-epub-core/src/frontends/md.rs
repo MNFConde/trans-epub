@@ -1052,6 +1052,7 @@ mod tests {
         let env = LoadEnv {
             config: &ResolvedConfig::default(),
             progress: &NoProgress,
+            diag: None,
         };
         let book = MdFrontend
             .load(&Source::Vfs(std::sync::Arc::new(vfs)), &env)
@@ -1137,6 +1138,7 @@ mod tests {
         let env = LoadEnv {
             config: &config,
             progress: &progress,
+            diag: None,
         };
         MdFrontend
             .load(&Source::Vfs(std::sync::Arc::new(vfs)), &env)
@@ -1161,6 +1163,7 @@ mod tests {
         let env = LoadEnv {
             config: &config,
             progress: &NoProgress,
+            diag: None,
         };
         let book = MdFrontend
             .load(&Source::Vfs(std::sync::Arc::new(vfs)), &env)
@@ -1179,6 +1182,7 @@ mod tests {
         let env = LoadEnv {
             config: &config,
             progress: &NoProgress,
+            diag: None,
         };
         let book = MdFrontend
             .load(&Source::Vfs(std::sync::Arc::new(vfs)), &env)
@@ -1209,6 +1213,7 @@ mod tests {
         let env = LoadEnv {
             config: &config,
             progress: &NoProgress,
+            diag: None,
         };
         let book = MdFrontend
             .load(&Source::Vfs(std::sync::Arc::new(vfs)), &env)
@@ -1233,6 +1238,7 @@ mod tests {
         let env = LoadEnv {
             config: &config,
             progress: &NoProgress,
+            diag: None,
         };
         let book = MdFrontend
             .load(&Source::Vfs(std::sync::Arc::new(vfs)), &env)
@@ -1284,6 +1290,7 @@ mod tests {
         let env = LoadEnv {
             config: &config,
             progress: &NoProgress,
+            diag: None,
         };
         let book = MdFrontend
             .load(&Source::Vfs(std::sync::Arc::new(vfs)), &env)
@@ -1308,6 +1315,7 @@ mod tests {
         let env = LoadEnv {
             config: &config,
             progress: &NoProgress,
+            diag: None,
         };
         let book = MdFrontend
             .load(&Source::Vfs(std::sync::Arc::new(vfs)), &env)
@@ -1333,6 +1341,7 @@ mod tests {
             let env = LoadEnv {
                 config: &config,
                 progress: &NoProgress,
+                diag: None,
             };
             let book = MdFrontend
                 .load(&Source::Vfs(std::sync::Arc::new(vfs)), &env)
