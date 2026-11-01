@@ -143,10 +143,22 @@ impl Frontend for PdfFrontend {
         let stats = structure::doc_stats(&pages);
         let heads = structure::HeadLevels::collect(&pages, &stats);
 
-        // 嵌入位图高度过滤（页码/圈号/文字条带）→ 计数并入非内容图形汇总
+        // 图形区域（表格/矢量）→ 截图追加进 images（差分时按图掩掉）；
+        // 返回装饰剔除量，与嵌入小图剔除合并汇总
+        let decor_skipped = detect_regions(&doc, &mut pages, &key, &mut rep);
+        // 嵌入位图高度过滤必须在 detect_regions **之后**：先删会让 diff_grid
+        // 失去掩膜对象、小图像素反被当成矢量区域截图（junk 夹具实测踩坑）
         let small_imgs = filter_small_images(&mut pages);
-        // 图形区域（表格/矢量）→ 截图追加进 images（差分时按图掩掉）
-        detect_regions(&doc, &mut pages, small_imgs, &key, &mut rep);
+        let dropped = decor_skipped + small_imgs;
+        if dropped > 0 {
+            rep.report(Warning::new(
+                WarningCode::PdfDecorSkipped,
+                Some(key.clone()),
+                format!(
+                    "{dropped} 处非内容图形剔除（装饰区域/实心文字框/微型与条带位图），文字照常提取"
+                ),
+            ));
+        }
 
         // 图片资产：`{dir}{stem}.assets/img-{page:03}-{seq:03}.img`
         //（.img 后缀交 writer 单点魔数嗅探定 mime/输出扩展名）
@@ -296,14 +308,14 @@ fn filter_small_images(pages: &mut [RawPage]) -> usize {
     dropped
 }
 
-/// 图形区域检测（表格/矢量）→ 截图追加进 images + 汇总 warning。
+/// 图形区域检测（表格/矢量）→ 截图追加进 images；返回装饰剔除量
+///（warning 由 load 与嵌入小图剔除合并汇总）。
 fn detect_regions(
     doc: &mupdf::Document,
     pages: &mut [RawPage],
-    small_imgs: usize,
     key: &SourceKey,
     rep: &mut reporter::Reporter<'_>,
-) {
+) -> usize {
     // 先按页收集再落位，避免借用冲突。
     let page_regions: Vec<Vec<graphics::Region>> = (0..pages.len())
         .map(|pi| {
@@ -344,16 +356,6 @@ fn detect_regions(
             });
         }
     }
-    let dropped = decor_skipped + small_imgs;
-    if dropped > 0 {
-        rep.report(Warning::new(
-            WarningCode::PdfDecorSkipped,
-            Some(key.clone()),
-            format!(
-                "{dropped} 处非内容图形剔除（装饰区域/实心文字框/微型与条带位图），文字照常提取"
-            ),
-        ));
-    }
     if table_shots > 0 {
         rep.report(Warning::new(
             WarningCode::PdfTableSkipped,
@@ -368,6 +370,7 @@ fn detect_regions(
             format!("{vector_shots} 处矢量插图降级为位图"),
         ));
     }
+    decor_skipped
 }
 
 /// 页内图 → `{dir}{stem}.assets/img-{page:03}-{seq:03}.img` 资产键 +
