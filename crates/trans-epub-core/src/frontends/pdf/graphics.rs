@@ -826,4 +826,42 @@ mod tests {
             "区域外不计"
         );
     }
+
+    #[test]
+    fn char_coverage_guards_and_clamps() {
+        // 守卫：退化面积（x1≤x0）直接返 0——return 值 0→1、<=→< 的变异即红
+        let empty = RawPage {
+            width: 100.0,
+            height: 100.0,
+            lines: vec![],
+            images: vec![],
+            links: vec![],
+        };
+        assert_eq!(char_coverage((50.0, 50.0, 50.0, 60.0), &empty), 0.0);
+        assert_eq!(char_coverage((60.0, 50.0, 50.0, 60.0), &empty), 0.0);
+        // 夹取：零宽贴边不计（w>0 守卫）；完全包含按字符框面积/区域面积
+        let line = RawLine {
+            y: 100.0,
+            chars: vec![RawChar {
+                ch: 'A',
+                x: 40.0,
+                w: 20.0,
+                size: 10.0,
+                mono: false,
+                link: None,
+            }],
+        };
+        let page = RawPage {
+            width: 100.0,
+            height: 200.0,
+            lines: vec![line],
+            images: vec![],
+            links: vec![],
+        };
+        // 字符框 (40,92,60,102.5) 与右邻区域 (60,0,100,100) 恰贴边 → 0
+        assert_eq!(char_coverage((60.0, 0.0, 100.0, 100.0), &page), 0.0);
+        // 完全包含：交叠 20×10.5=210 / 区域 40×40=1600
+        let cov = char_coverage((30.0, 80.0, 70.0, 120.0), &page);
+        assert!((cov - 210.0 / 1600.0).abs() < 1e-6, "{cov}");
+    }
 }
