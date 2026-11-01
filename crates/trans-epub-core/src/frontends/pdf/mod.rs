@@ -302,7 +302,8 @@ fn filter_small_images(pages: &mut [RawPage]) -> usize {
     let mut dropped = 0usize;
     for page in pages.iter_mut() {
         let before = page.images.len();
-        page.images.retain(|img| img.region || img.y1 - img.y0 > MAX_H);
+        page.images
+            .retain(|img| img.region || img.y1 - img.y0 > MAX_H);
         dropped += before - page.images.len();
     }
     dropped

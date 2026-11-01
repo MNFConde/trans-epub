@@ -215,9 +215,11 @@ fn text_image_mask(page: &RawPage, pw: usize, ph: usize, sx: f32, sy: f32) -> Ve
     masked
 }
 
-/// 4 邻连通域，行主序扫描 + 定长队列——确定性。返回（格子 bbox,
-/// 浅带占比 light_frac, bbox 内 painted 占比 painted_frac）。
-fn components(grid: &Grid) -> Vec<((usize, usize, usize, usize), f32, f32)> {
+/// 连通域几何：（格子 bbox, 浅带占比 light_frac, bbox 内 painted 占比）。
+type CompGeom = ((usize, usize, usize, usize), f32, f32);
+
+/// 4 邻连通域，行主序扫描 + 定长队列——确定性。
+fn components(grid: &Grid) -> Vec<CompGeom> {
     let mut seen = vec![false; grid.cells.len()];
     let mut out = Vec::new();
     for start in 0..grid.cells.len() {
@@ -432,12 +434,7 @@ mod tests {
         }
     }
 
-    fn region_full(
-        rect: (f32, f32, f32, f32),
-        light: f32,
-        painted: f32,
-        char_cov: f32,
-    ) -> Region {
+    fn region_full(rect: (f32, f32, f32, f32), light: f32, painted: f32, char_cov: f32) -> Region {
         Region {
             rect,
             kind: RegionKind::Vector,
@@ -608,7 +605,11 @@ mod tests {
         let comps = components(&g);
         assert_eq!(comps.len(), 2, "4 邻连通：对角不相连: {comps:?}");
         assert_eq!(comps[0].0, (0, 0, 2, 1), "bbox 右下开区间");
-        assert!((comps[0].1 - 0.5).abs() < 1e-6, "2 格中 band7 一格浅带: {}", comps[0].1);
+        assert!(
+            (comps[0].1 - 0.5).abs() < 1e-6,
+            "2 格中 band7 一格浅带: {}",
+            comps[0].1
+        );
         assert!((comps[0].2 - 1.0).abs() < 1e-6, "bbox 全 painted");
         assert_eq!(comps[1].0, (3, 0, 4, 2));
         assert!((comps[1].1 - 0.0).abs() < 1e-6, "band 5 < 6 不计浅带");
@@ -695,12 +696,22 @@ mod tests {
     fn filter_decor_drops_backdrop_text_box_but_keeps_skeleton_table() {
         // 实心灰底框 + 满文字（OSTEP 提示框/表头色条）：painted 0.9、
         // 字符覆盖 0.5 → 不截图，文字照常在正文
-        let backdrop = vec![vec![region_full((80.0, 300.0, 500.0, 400.0), 0.2, 0.9, 0.5)]];
+        let backdrop = vec![vec![region_full(
+            (80.0, 300.0, 500.0, 400.0),
+            0.2,
+            0.9,
+            0.5,
+        )]];
         let (kept, skipped) = filter_decor(backdrop, 1);
         assert_eq!(skipped, 1, "实心文字框不截图: {skipped}");
         assert!(kept[0].is_empty());
         // 骨架 GRID 表格：字符覆盖更高但 painted 低（线框非填实）→ 必须保留
-        let table = vec![vec![region_full((80.0, 300.0, 500.0, 400.0), 0.1, 0.3, 0.8)]];
+        let table = vec![vec![region_full(
+            (80.0, 300.0, 500.0, 400.0),
+            0.1,
+            0.3,
+            0.8,
+        )]];
         let (kept, skipped) = filter_decor(table, 1);
         assert_eq!(skipped, 0, "骨架表格必须仍截图");
         assert_eq!(kept[0].len(), 1);
@@ -710,17 +721,32 @@ mod tests {
     fn filter_decor_drops_bordered_empty_shell_but_keeps_open_chart() {
         // 浅底 + 深描边空壳（Go 类空图）：painted 1.0、无文字、浅占比
         // 0.86（<0.9 不走判据①，专钉判据③）
-        let shell = vec![vec![region_full((60.0, 500.0, 410.0, 645.0), 0.86, 1.0, 0.0)]];
+        let shell = vec![vec![region_full(
+            (60.0, 500.0, 410.0, 645.0),
+            0.86,
+            1.0,
+            0.0,
+        )]];
         let (kept, skipped) = filter_decor(shell, 1);
         assert_eq!(skipped, 1, "描边空壳判装饰: {skipped}");
         assert!(kept[0].is_empty());
         // 疏朗图表：浅占比相同但 painted 仅 0.4（线框非填实）→ 保留
-        let chart = vec![vec![region_full((60.0, 500.0, 410.0, 645.0), 0.86, 0.4, 0.0)]];
+        let chart = vec![vec![region_full(
+            (60.0, 500.0, 410.0, 645.0),
+            0.86,
+            0.4,
+            0.0,
+        )]];
         let (kept, skipped) = filter_decor(chart, 1);
         assert_eq!(skipped, 0, "非实心浅色插图保留");
         assert_eq!(kept[0].len(), 1);
         // 深色实心插图（无文字）：浅占比 0 → 保留
-        let solid_dark = vec![vec![region_full((60.0, 500.0, 410.0, 645.0), 0.0, 1.0, 0.0)]];
+        let solid_dark = vec![vec![region_full(
+            (60.0, 500.0, 410.0, 645.0),
+            0.0,
+            1.0,
+            0.0,
+        )]];
         let (kept, skipped) = filter_decor(solid_dark, 1);
         assert_eq!(skipped, 0, "深色实心插图保留");
         assert_eq!(kept[0].len(), 1);
@@ -750,6 +776,10 @@ mod tests {
         };
         let cov = char_coverage((0.0, 0.0, 100.0, 100.0), &page);
         assert!((cov - 0.4).abs() < 1e-6, "{cov}");
-        assert_eq!(char_coverage((200.0, 0.0, 300.0, 100.0), &page), 0.0, "区域外不计");
+        assert_eq!(
+            char_coverage((200.0, 0.0, 300.0, 100.0), &page),
+            0.0,
+            "区域外不计"
+        );
     }
 }

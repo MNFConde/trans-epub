@@ -114,7 +114,9 @@ fn table_area_falls_back_to_screenshot_with_warning() {
     assert!(ch1.contains("img-"), "区域截图应入章节页: {ch1}");
     // 印刷尺寸规格（50-writer.md）：figure.pdf-fig 包裹 + width/height 属性
     assert!(
-        ch1.contains("<figure class=\"pdf-fig\"><img src=\"") && ch1.contains("width=\"") && ch1.contains("height=\""),
+        ch1.contains("<figure class=\"pdf-fig\"><img src=\"")
+            && ch1.contains("width=\"")
+            && ch1.contains("height=\""),
         "图片应包 figure.pdf-fig 并带印刷尺寸属性: {ch1}"
     );
 }
@@ -192,7 +194,10 @@ fn config_metadata_wins_over_embedded_pdf_metadata() {
     let opf = utf8("OEBPS/content.opf", &convert_config("pdf/nobm", config));
     assert!(opf.contains("<dc:title>配置书名优先</dc:title>"), "{opf}");
     assert!(opf.contains("<dc:creator>配置作者</dc:creator>"), "{opf}");
-    assert!(opf.contains("<dc:description>配置描述</dc:description>"), "{opf}");
+    assert!(
+        opf.contains("<dc:description>配置描述</dc:description>"),
+        "{opf}"
+    );
 }
 
 #[test]
@@ -274,7 +279,12 @@ fn junk_images_and_backdrop_boxes_filtered_but_real_figure_kept() {
         .iter()
         .filter(|w| w.code == WarningCode::PdfDecorSkipped)
         .collect();
-    assert_eq!(decor.len(), 1, "剔除量合并单条汇总: {:?}", output.report.warnings);
+    assert_eq!(
+        decor.len(),
+        1,
+        "剔除量合并单条汇总: {:?}",
+        output.report.warnings
+    );
     let ch1 = utf8("OEBPS/Text/ch00001.xhtml", &output);
     let figs = ch1.matches("<figure").count();
     assert_eq!(figs, 1, "只应剩 40×40pt 真插图: {ch1}");
