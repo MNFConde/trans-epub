@@ -17,7 +17,8 @@
 - 额外拷贝 golden.pdf 两份到 multi/ ——probe 的"恰好一个 .pdf 才命中"负例
 
 字体：连字样张需 TTF 含 U+FB01/FB02；候选按 Windows/Linux 常见路径探测。
-运行：uv run --no-project python scripts/gen-pdf-fixtures.py
+运行：uv run --no-project --with reportlab python scripts/gen-pdf-fixtures.py
+（裸 uv 环境无 reportlab，实测需 --with 注入）
 """
 import os
 import shutil
