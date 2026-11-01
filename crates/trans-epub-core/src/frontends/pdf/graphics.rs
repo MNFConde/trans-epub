@@ -234,9 +234,10 @@ fn ring_stats(grid: &Grid, bbox: (usize, usize, usize, usize)) -> (f32, f32) {
 }
 
 /// 内部深墨结构计数（纯函数，实心浅底判据守卫）：深墨格（[`Grid::dark`]
-/// > 0）在 bbox 内的 4 连通分量中，**完全位于缩进 2 格带内**（不贴外环
-/// ——壳自己的描边贴环不算）且两维 ≥ [`MIN_SIDE`] 的个数。SA 卡底圆圈
-/// → ≥1；空壳（只有描边）/路径文字底框（字形 <12pt）→ 0。
+/// > 0）在 bbox 内的 4 连通分量中，**过半格子贴 bbox 外环**者视为壳自
+/// 描边不计（SA 圆圈离边 4pt 也会落进外环 8pt 格带——按占比不按贴否），
+/// 余下两维 ≥ [`MIN_SIDE`] 的计为独立结构。SA 卡底圆圈 → ≥1；空壳
+/// （只有描边）/路径文字底框（字形 <12pt）→ 0。
 fn interior_ink_structs(grid: &Grid, bbox: (usize, usize, usize, usize)) -> u32 {
     let (x0, y0, x1, y1) = bbox;
     let mut seen = vec![false; grid.cells.len()];
@@ -248,22 +249,23 @@ fn interior_ink_structs(grid: &Grid, bbox: (usize, usize, usize, usize)) -> u32 
             if !dark_cell(start) || seen[start] {
                 continue;
             }
-            // BFS 该深墨分量，记录 bbox 与是否贴环
             let mut queue = vec![start];
             seen[start] = true;
             let (mut mnx, mut mny, mut mxx, mut mxy) = (cx, cy, cx, cy);
-            let mut touches_ring = false;
+            let mut total = 0u32;
+            let mut on_boundary = 0u32;
             let mut head = 0;
             while head < queue.len() {
                 let idx = queue[head];
                 head += 1;
+                total += 1;
                 let (ix, iy) = (idx % grid.w, idx / grid.w);
                 mnx = mnx.min(ix);
                 mny = mny.min(iy);
                 mxx = mxx.max(ix);
                 mxy = mxy.max(iy);
-                if ix <= x0 + 1 || ix + 2 >= x1 || iy <= y0 + 1 || iy + 2 >= y1 {
-                    touches_ring = true;
+                if ix == x0 || ix + 1 == x1 || iy == y0 || iy + 1 == y1 {
+                    on_boundary += 1;
                 }
                 for (nx, ny) in [
                     (ix.wrapping_sub(1), iy),
@@ -282,7 +284,8 @@ fn interior_ink_structs(grid: &Grid, bbox: (usize, usize, usize, usize)) -> u32 
             }
             let w_pt = (mxx + 1 - mnx) as f32 * CELL;
             let h_pt = (mxy + 1 - mny) as f32 * CELL;
-            if !touches_ring && w_pt >= MIN_SIDE && h_pt >= MIN_SIDE {
+            let border_family = on_boundary * 2 > total;
+            if !border_family && w_pt >= MIN_SIDE && h_pt >= MIN_SIDE {
                 count += 1;
             }
         }
