@@ -454,6 +454,89 @@ pub(crate) fn filter_decor(
     (kept, skipped)
 }
 
+/// 重叠区域去重（10-contracts「区域与正文互斥」③）：A ⊇ B（B 面积
+/// ≥0.9 在 A 内）→ 丢 painted 稀者——水印/泄漏桥接的 C 形组件 painted
+/// 稀、真图框密，密者留（Go 图1-1 同图两份的根因）；稀密并列丢面积
+/// 小者（确定性）。返回（按页保留, diag 丢件行）。
+pub(crate) fn dedup_regions(
+    page_regions: Vec<Vec<Region>>,
+) -> (Vec<Vec<Region>>, Vec<String>) {
+    const CONTAIN: f32 = 0.9;
+    let mut diag = Vec::new();
+    let mut out = Vec::with_capacity(page_regions.len());
+    for (pi, regions) in page_regions.into_iter().enumerate() {
+        if regions.len() < 2 {
+            out.push(regions);
+            continue;
+        }
+        // 面积降序（并列按 rect 字典序，total_cmp 链保确定性）
+        let mut order: Vec<usize> = (0..regions.len()).collect();
+        order.sort_by(|&i, &j| {
+            let ai = rect_area(regions[i].rect);
+            let aj = rect_area(regions[j].rect);
+            aj.total_cmp(&ai)
+                .then_with(|| regions[i].rect.0.total_cmp(&regions[j].rect.0))
+                .then_with(|| regions[i].rect.1.total_cmp(&regions[j].rect.1))
+                .then_with(|| regions[i].rect.2.total_cmp(&regions[j].rect.2))
+                .then_with(|| regions[i].rect.3.total_cmp(&regions[j].rect.3))
+        });
+        let mut dropped = vec![false; regions.len()];
+        for a in 0..order.len() {
+            for b in (a + 1)..order.len() {
+                let (ia, ib) = (order[a], order[b]);
+                if dropped[ia] || dropped[ib] {
+                    continue;
+                }
+                let (ra, rb) = (&regions[ia], &regions[ib]);
+                let inter = rect_inter(ra.rect, rb.rect);
+                let (cont_b, cont_a) = (
+                    inter / rect_area(rb.rect).max(1e-6),
+                    inter / rect_area(ra.rect).max(1e-6),
+                );
+                let (drop_b, drop_a) = if cont_b >= CONTAIN {
+                    match rb.painted_frac.total_cmp(&ra.painted_frac) {
+                        std::cmp::Ordering::Less => (true, false),
+                        std::cmp::Ordering::Greater => (false, true),
+                        std::cmp::Ordering::Equal => (true, false), // 并列丢小者
+                    }
+                } else if cont_a >= CONTAIN {
+                    match ra.painted_frac.total_cmp(&rb.painted_frac) {
+                        std::cmp::Ordering::Less => (true, false),
+                        std::cmp::Ordering::Greater => (false, true),
+                        std::cmp::Ordering::Equal => (false, true),
+                    }
+                } else {
+                    (false, false)
+                };
+                if drop_b {
+                    dropped[ib] = true;
+                    diag.push(format!(
+                        "pdf p{pi} dedup drop ({:.0},{:.0},{:.0},{:.0}) painted {:.2} 被 ({:.0},{:.0},{:.0},{:.0}) 包含",
+                        rb.rect.0, rb.rect.1, rb.rect.2, rb.rect.3, rb.painted_frac,
+                        ra.rect.0, ra.rect.1, ra.rect.2, ra.rect.3
+                    ));
+                } else if drop_a {
+                    dropped[ia] = true;
+                    diag.push(format!(
+                        "pdf p{pi} dedup drop ({:.0},{:.0},{:.0},{:.0}) painted {:.2} 包含更密的 ({:.0},{:.0},{:.0},{:.0})",
+                        ra.rect.0, ra.rect.1, ra.rect.2, ra.rect.3, ra.painted_frac,
+                        rb.rect.0, rb.rect.1, rb.rect.2, rb.rect.3
+                    ));
+                }
+            }
+        }
+        out.push(
+            regions
+                .into_iter()
+                .enumerate()
+                .filter(|(i, _)| !dropped[*i])
+                .map(|(_, r)| r)
+                .collect(),
+        );
+    }
+    (out, diag)
+}
+
 /// 区域裁剪 → PNG（重渲染 144dpi，扩 2pt 边）。
 fn crop_png(pixmap: &mupdf::Pixmap, rect: (f32, f32, f32, f32)) -> Result<Vec<u8>, String> {
     let pw = pixmap.width();
@@ -717,6 +800,48 @@ mod tests {
         };
         let masked = text_image_mask(&page, 100, 200, 1.0, 1.0);
         assert!(masked[89 * 100 + 12], "字形上沿带（y=89）应已掩");
+    }
+
+    #[test]
+    fn dedup_regions_drops_sparser_contained_region() {
+        // C 形水印桥（大而稀）⊇ 真图框（小而密）→ 丢桥留框
+        //（Go 图1-1"大图+小图重复截取"的根因）
+        let mut big = region((40.0, 60.0, 360.0, 250.0), 0.3);
+        big.painted_frac = 0.2;
+        let mut fig = region((60.0, 80.0, 340.0, 230.0), 0.2);
+        fig.painted_frac = 0.8;
+        let (out, diag) = dedup_regions(vec![vec![big, fig]]);
+        assert_eq!(out[0].len(), 1, "只留一个");
+        assert!(
+            (out[0][0].painted_frac - 0.8).abs() < 1e-6,
+            "密者（真图框）保留: {}",
+            out[0][0].painted_frac
+        );
+        assert_eq!(diag.len(), 1, "丢件进 diag");
+    }
+
+    #[test]
+    fn dedup_regions_drops_contained_when_container_denser() {
+        // 反向：容器更密 → 丢被包含的稀者（两向钉死变异）
+        let mut big = region((40.0, 60.0, 360.0, 250.0), 0.1);
+        big.painted_frac = 0.9;
+        let mut small = region((60.0, 80.0, 340.0, 230.0), 0.2);
+        small.painted_frac = 0.3;
+        let (out, diag) = dedup_regions(vec![vec![big, small]]);
+        assert_eq!(out[0].len(), 1);
+        assert!((out[0][0].painted_frac - 0.9).abs() < 1e-6);
+        assert_eq!(diag.len(), 1);
+    }
+
+    #[test]
+    fn dedup_regions_keeps_disjoint_and_partial_overlap() {
+        // 不相交与部分交叠（<90% 包含）都保留
+        let a = region((40.0, 60.0, 200.0, 160.0), 0.3);
+        let b = region((220.0, 60.0, 360.0, 160.0), 0.3);
+        let c = region((150.0, 60.0, 250.0, 160.0), 0.3); // 与 a/b 都只部分交叠
+        let (out, diag) = dedup_regions(vec![vec![a, b, c]]);
+        assert_eq!(out[0].len(), 3);
+        assert!(diag.is_empty());
     }
 
     /// 等宽 20 字行（x 40..200、size 12）。

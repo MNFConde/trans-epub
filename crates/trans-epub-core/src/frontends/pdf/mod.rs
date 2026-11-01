@@ -343,6 +343,10 @@ fn detect_regions(
         .collect();
     // 装饰过滤（浅底纹/同位水印）先于落位——10-contracts「图形区域装饰过滤」
     let (page_regions, decor_skipped) = graphics::filter_decor(page_regions, pages.len());
+    // 重叠区域去重（A ⊇ B 丢稀者）——C 形桥/图框双份的根因
+    let (page_regions, dedup_lines) = graphics::dedup_regions(page_regions);
+    let decor_skipped = decor_skipped + dedup_lines.len();
+    diag_lines.extend(dedup_lines);
     let mut table_shots = 0usize;
     let mut vector_shots = 0usize;
     for (pi, regions) in page_regions.into_iter().enumerate() {
