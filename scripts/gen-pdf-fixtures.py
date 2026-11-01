@@ -19,6 +19,9 @@
 - junk.pdf     微型圆点/页码条/文字条带位图 + 40×40pt 真插图 + 中灰实心
                文字框 + 浅底描边空壳——嵌入图高度/实心文字框/空壳判据的行为
                测试用（2026-11-01 增）
+- overlay.pdf  0.25pt 细边框壳提示框 + 近全浅色卡底位图+发丝线圆圈叠加
+               + 紧贴题注的表格——区域与正文互斥四口径（边框环/图像块
+               降级/行让位/文字剔除）的行为测试用（2026-11-02 增）
 - 额外拷贝 golden.pdf 两份到 multi/ ——probe 的"恰好一个 .pdf 才命中"负例
 
 字体：连字样张需 TTF 含 U+FB01/FB02；候选按 Windows/Linux 常见路径探测。
@@ -39,6 +42,7 @@ from reportlab.lib.enums import TA_LEFT
 from reportlab.platypus import (BaseDocTemplate, PageTemplate, Frame, Paragraph,
                                 Spacer, Preformatted, Image, Table, TableStyle,
                                 PageBreak, NextPageTemplate)
+from reportlab.platypus.flowables import Flowable
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfbase.pdfmetrics import registerFontFamily
@@ -397,6 +401,76 @@ def build_junk():
     doc.build(story)
 
 
+class CardWithCircles(Flowable):
+    """SA 卡底复刻（2026-11-02）：近全浅色位图卡（stext 图像块 → fill_image）
+    + 0.45pt 发丝线圆圈/连线叠加（stroke_path）——图像块降级后圆圈必须
+    以区域截图完整呈现。"""
+
+    def __init__(self, png, w, h):
+        super().__init__()
+        self.png = png
+        self.width = w
+        self.height = h
+
+    def wrap(self, availWidth, availHeight):
+        return (self.width, self.height)
+
+    def draw(self):
+        c = self.canv
+        c.drawImage(self.png, 0, 0, width=self.width, height=self.height)
+        c.saveState()
+        c.setLineWidth(0.45)
+        c.setStrokeColor(colors.Color(0.2, 0.2, 0.2))
+        r = 9
+        ax, ay = self.width * 0.28, self.height * 0.72
+        bx, by = self.width * 0.72, self.height * 0.72
+        cx, cy = self.width * 0.5, self.height * 0.28
+        for (x, y) in [(ax, ay), (bx, by), (cx, cy)]:
+            c.circle(x, y, r, stroke=1, fill=0)
+        c.line(ax + r, ay, bx - r, by)
+        c.line(ax + r * 0.7, ay - r * 0.7, cx - r * 0.7, cy + r * 0.7)
+        c.restoreState()
+
+
+def build_overlay():
+    # 互斥口径夹具（2026-11-02 增）：①0.25pt 细边框壳提示框（Go 讽刺框
+    # 复刻——painted 只有边框圈，实心底判据②③够不到，判据⑤剔壳、文字
+    # 照常出正文）②近全浅色卡底位图 + 发丝线圆圈叠加（SA 卡底签名——
+    # 图像块降级不提空卡资产、圆圈区域截图完整）③紧贴题注的表格（OSTEP
+    # 复刻——行让位 + 区域文字剔除：题注在正文、表行不双份）
+    doc = BookDoc("overlay.pdf")
+    shell = Table(
+        [[Paragraph("Aside body text lives in a hairline border shell and "
+                    "must stay in the flow, not become a boxed screenshot.",
+                    BODY)]],
+        colWidths=[80 * mm],
+        style=TableStyle([
+            ("BOX", (0, 0), (-1, -1), 0.25, colors.Color(0.3, 0.5, 0.8)),
+        ]),
+        hAlign="LEFT")
+    story = [
+        Paragraph("Overlay Specimen", H1),
+        shell,
+        Spacer(1, 24),
+        CardWithCircles(card_png, 60 * mm, 78 * mm),
+        Spacer(1, 24),
+        Paragraph("Table 9.9  Tracking states", BODY),
+        Spacer(1, 3),
+        Table([["tick", "procA", "procB"],
+               ["one", "zk-run", "zk-ready"],
+               ["two", "yk-wait", "yk-done"]],
+              style=TableStyle([("GRID", (0, 0), (-1, -1), 0.5, "black")]),
+              colWidths=[18 * mm, 30 * mm, 30 * mm],
+              hAlign="LEFT"),
+        PageBreak(),
+        Paragraph("Second page pads the book so extraction and noise "
+                  "stripping have stable evidence to work on.", BODY),
+        PageBreak(),
+        Paragraph("Third page closes the overlay specimen book.", BODY),
+    ]
+    doc.build(story)
+
+
 if __name__ == "__main__":
     os.makedirs(OUT, exist_ok=True)
     import tempfile
@@ -407,12 +481,14 @@ if __name__ == "__main__":
     folio_png = os.path.join(tmpdir, "folio.png")
     strip_png = os.path.join(tmpdir, "strip.png")
     small_png = os.path.join(tmpdir, "small.png")
+    card_png = os.path.join(tmpdir, "card.png")
     simple_png(block_png, 320, 160, (200, 120, 40))
     simple_png(page_png, 600, 800, (240, 240, 240))
     simple_png(bullet_png, 32, 32, (60, 60, 70))
     simple_png(folio_png, 48, 32, (90, 90, 100))
     simple_png(strip_png, 576, 48, (40, 40, 48))
     simple_png(small_png, 80, 80, (120, 160, 90))
+    simple_png(card_png, 160, 210, (222, 224, 228))
     build_golden()
     build_stress()
     build_zh()
@@ -422,6 +498,7 @@ if __name__ == "__main__":
     build_nobm()
     build_decor()
     build_junk()
+    build_overlay()
     multi = os.path.join(OUT, "multi")
     os.makedirs(multi, exist_ok=True)
     shutil.copy(os.path.join(OUT, "golden", "golden.pdf"), os.path.join(multi, "a.pdf"))

@@ -298,3 +298,27 @@ fn junk_images_and_backdrop_boxes_filtered_but_real_figure_kept() {
         "实心文字框正文照常提取: {plain}"
     );
 }
+
+#[test]
+fn overlay_shell_flows_card_single_figure_table_rows_excluded() {
+    // 区域与正文互斥（10-contracts「区域与正文互斥」①②③④，2026-11-02）：
+    // ①0.25pt 细边框壳——painted 只有边框圈，判据⑤剔整壳，壳内文字照常
+    // 出正文（Go 讽刺框图文双份的回归钉）；②近全浅色卡底位图 + 发丝线
+    // 圆圈——图像块降级不提空卡资产，圆圈恰成一个区域截图；③紧贴题注的
+    // 表格——题注在正文、表行不双份（OSTEP 表4.1 的回归钉）。
+    let output = convert_pdf("pdf/overlay");
+    let ch1 = utf8("OEBPS/Text/ch00001.xhtml", &output);
+    // ①边框壳：文字在正文、不产 figure
+    let plain = crate::support::plain_text(&ch1);
+    assert!(
+        plain.contains("must stay in the flow"),
+        "边框壳文字照常提取: {plain}"
+    );
+    // ②+③ 卡片区域 + 表格区域恰两 figure；空卡资产不得单独出现
+    let figs = ch1.matches("<figure").count();
+    assert_eq!(figs, 2, "卡+表各一个 figure: {ch1}");
+    // ③题注在正文、表行文字不双份
+    assert!(plain.contains("Table 9.9"), "题注留在正文: {plain}");
+    assert!(!plain.contains("zk-run"), "表行文字剔除（图文双份钉）: {plain}");
+    assert!(!plain.contains("yk-done"), "表行文字剔除: {plain}");
+}

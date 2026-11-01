@@ -14,7 +14,7 @@ pub(crate) fn detect_page(
     let mut diag = Vec::new();
     let grid = diff_grid(page, pixmap);
     let mut regions = Vec::new();
-    for ((x0, y0, x1, y1), light_frac, painted_frac) in components(&grid) {
+    for ((x0, y0, x1, y1), light_frac, painted_frac, dark_frac) in components(&grid) {
         let w_pt = (x1 - x0) as f32 * CELL;
         let h_pt = (y1 - y0) as f32 * CELL;
         if w_pt < MIN_SIDE || h_pt < MIN_SIDE {
@@ -50,6 +50,8 @@ pub(crate) fn detect_page(
                 char_cov,
                 ring_ratio,
                 interior_frac,
+                dark_frac,
+                inner_ink_structs: interior_ink_structs(&grid, (x0, y0, x1, y1)),
             }),
             Err(_) => continue,
         }
@@ -231,9 +233,71 @@ fn ring_stats(grid: &Grid, bbox: (usize, usize, usize, usize)) -> (f32, f32) {
     (ring_ratio, interior_frac)
 }
 
+/// 内部深墨结构计数（纯函数，实心浅底判据守卫）：深墨格（[`Grid::dark`]
+/// > 0）在 bbox 内的 4 连通分量中，**完全位于缩进 2 格带内**（不贴外环
+/// ——壳自己的描边贴环不算）且两维 ≥ [`MIN_SIDE`] 的个数。SA 卡底圆圈
+/// → ≥1；空壳（只有描边）/路径文字底框（字形 <12pt）→ 0。
+fn interior_ink_structs(grid: &Grid, bbox: (usize, usize, usize, usize)) -> u32 {
+    let (x0, y0, x1, y1) = bbox;
+    let mut seen = vec![false; grid.cells.len()];
+    let mut count = 0u32;
+    let dark_cell = |idx: usize| grid.dark[idx] > 0;
+    for cy in y0..y1 {
+        for cx in x0..x1 {
+            let start = cy * grid.w + cx;
+            if !dark_cell(start) || seen[start] {
+                continue;
+            }
+            // BFS 该深墨分量，记录 bbox 与是否贴环
+            let mut queue = vec![start];
+            seen[start] = true;
+            let (mut mnx, mut mny, mut mxx, mut mxy) = (cx, cy, cx, cy);
+            let mut touches_ring = false;
+            let mut head = 0;
+            while head < queue.len() {
+                let idx = queue[head];
+                head += 1;
+                let (ix, iy) = (idx % grid.w, idx / grid.w);
+                mnx = mnx.min(ix);
+                mny = mny.min(iy);
+                mxx = mxx.max(ix);
+                mxy = mxy.max(iy);
+                if ix <= x0 + 1 || ix + 2 >= x1 || iy <= y0 + 1 || iy + 2 >= y1 {
+                    touches_ring = true;
+                }
+                for (nx, ny) in [
+                    (ix.wrapping_sub(1), iy),
+                    (ix + 1, iy),
+                    (ix, iy.wrapping_sub(1)),
+                    (ix, iy + 1),
+                ] {
+                    if nx >= x0 && nx < x1 && ny >= y0 && ny < y1 {
+                        let n = ny * grid.w + nx;
+                        if dark_cell(n) && !seen[n] {
+                            seen[n] = true;
+                            queue.push(n);
+                        }
+                    }
+                }
+            }
+            let w_pt = (mxx + 1 - mnx) as f32 * CELL;
+            let h_pt = (mxy + 1 - mny) as f32 * CELL;
+            if !touches_ring && w_pt >= MIN_SIDE && h_pt >= MIN_SIDE {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
 /// 判据⑤阈值：外环占比下限 / 内部密度上限（10-contracts 判据⑤）。
 const RING_RATIO: f32 = 0.7;
 const INTERIOR_FRAC: f32 = 0.25;
+/// 深墨像素阈值（min-channel <）：判据①深墨守卫的"真墨"口径。
+const DARK_INK: u8 = 160;
+/// 判据①深墨守卫：painted 像素中深墨占比上限——纯浅底纹/浅水印为 0，
+/// 叠了真墨（发丝线圆圈等）的浅底卡实测 ~0.3-0.5%，取 0.1% 分界。
+const DARK_TOL: f32 = 0.001;
 
 pub(crate) struct Region {
     pub rect: (f32, f32, f32, f32),
@@ -249,6 +313,13 @@ pub(crate) struct Region {
     pub ring_ratio: f32,
     /// 内部（缩进 2 格）painted 密度（0-1）——边框环判据输入。
     pub interior_frac: f32,
+    /// 深墨像素占比（min-channel < [`DARK_INK`] 的像素 / painted 像素）
+    /// ——浅底判据的深墨守卫输入（细线在 cell 主导带下不可见，必须像素口径）。
+    pub dark_frac: f32,
+    /// 内部（缩进 2 格、不贴外环）≥[`MIN_SIDE`] 独立深墨结构数——实心
+    /// 浅底判据的守卫输入：壳的深墨只有自己的描边（贴环），浅底卡上叠
+    /// 真图形（SA 圆圈）则内里挂独立结构。
+    pub inner_ink_structs: u32,
 }
 
 struct Grid {
@@ -259,6 +330,11 @@ struct Grid {
     /// 未 painted = 8。取主导而非最暗：字形外抗锯齿残影是暗像素，
     /// 逐格取最暗会让灰底框混入暗带、浅底判据失效。
     band: Vec<u8>,
+    /// 每格 painted 像素数（判据①深墨守卫的分母）。
+    ink: Vec<u32>,
+    /// 每格深墨像素数（min-channel < [`DARK_INK`]，判据①深墨守卫的分子
+    /// ——cell 主导带会把细线吞进浅带，深墨必须像素口径）。
+    dark: Vec<u32>,
 }
 
 impl Grid {
@@ -286,6 +362,8 @@ fn diff_grid(page: &RawPage, pixmap: &mupdf::Pixmap) -> Grid {
     // 非掩码非白像素 → 所在 cell（记录亮度带直方图）
     let mut cells = vec![false; w * h];
     let mut hist = vec![[0u16; 8]; w * h];
+    let mut ink = vec![0u32; w * h];
+    let mut dark = vec![0u32; w * h];
     for py in 0..ph {
         let cy = ((py as f32 / sy) / CELL) as usize;
         let cy = cy.min(h - 1);
@@ -303,11 +381,15 @@ fn diff_grid(page: &RawPage, pixmap: &mupdf::Pixmap) -> Grid {
                 // 直方图 u16 容纳
                 let min_ch = samples[off].min(samples[off + 1]).min(samples[off + 2]);
                 hist[cy * w + cx][(min_ch >> 5) as usize] += 1;
+                ink[cy * w + cx] += 1;
+                if min_ch < DARK_INK {
+                    dark[cy * w + cx] += 1;
+                }
             }
         }
     }
     let band = hist.iter().map(dominant_band).collect();
-    Grid { w, h, cells, band }
+    Grid { w, h, cells, band, ink, dark }
 }
 
 /// 主导亮度带：painted 像素众数带，并列取较低带（确定性）；无 painted → 8。
@@ -354,7 +436,7 @@ fn text_image_mask(page: &RawPage, pw: usize, ph: usize, sx: f32, sy: f32) -> Ve
 }
 
 /// 连通域几何：（格子 bbox, 浅带占比 light_frac, bbox 内 painted 占比）。
-type CompGeom = ((usize, usize, usize, usize), f32, f32);
+type CompGeom = ((usize, usize, usize, usize), f32, f32, f32);
 
 /// 4 邻连通域，行主序扫描 + 定长队列——确定性。
 fn components(grid: &Grid) -> Vec<CompGeom> {
@@ -369,6 +451,8 @@ fn components(grid: &Grid) -> Vec<CompGeom> {
         let (mut minx, mut miny, mut maxx, mut maxy) = (usize::MAX, usize::MAX, 0, 0);
         let mut light = 0u32;
         let mut painted = 0u32;
+        let mut ink_px = 0u64;
+        let mut dark_px = 0u64;
         let mut head = 0;
         while head < queue.len() {
             let idx = queue[head];
@@ -382,6 +466,8 @@ fn components(grid: &Grid) -> Vec<CompGeom> {
             if grid.band[idx] >= LIGHT_BAND {
                 light += 1;
             }
+            ink_px += grid.ink[idx] as u64;
+            dark_px += grid.dark[idx] as u64;
             for (nx, ny) in [
                 (cx.wrapping_sub(1), cy),
                 (cx + 1, cy),
@@ -400,7 +486,12 @@ fn components(grid: &Grid) -> Vec<CompGeom> {
         let bbox_cells = ((maxx + 1 - minx) * (maxy + 1 - miny)) as f32;
         let light_frac = light as f32 / painted as f32;
         let painted_frac = painted as f32 / bbox_cells.max(1.0);
-        out.push(((minx, miny, maxx + 1, maxy + 1), light_frac, painted_frac));
+        let dark_frac = if ink_px > 0 {
+            dark_px as f32 / ink_px as f32
+        } else {
+            0.0
+        };
+        out.push(((minx, miny, maxx + 1, maxy + 1), light_frac, painted_frac, dark_frac));
     }
     out
 }
@@ -499,10 +590,10 @@ pub(crate) fn filter_decor(
                         Some(why) => {
                             skipped += 1;
                             diag.push(format!(
-                                "pdf p{pi} decor {} ({:.0},{:.0},{:.0},{:.0}) light {:.2} painted {:.2} char {:.2} ring {:.2} interior {:.2}",
+                                "pdf p{pi} decor {} ({:.0},{:.0},{:.0},{:.0}) light {:.2} painted {:.2} char {:.2} ring {:.2} interior {:.2} dark {:.4}",
                                 why, r.rect.0, r.rect.1, r.rect.2, r.rect.3,
                                 r.light_frac, r.painted_frac, r.char_cov,
-                                r.ring_ratio, r.interior_frac
+                                r.ring_ratio, r.interior_frac, r.dark_frac
                             ));
                             false
                         }
@@ -520,13 +611,16 @@ fn decor_reason(r: &Region, repeats: u32, threshold: u32) -> Option<&'static str
     if r.rect.3 - r.rect.1 <= JUNK_H {
         return Some("height");
     }
-    if r.light_frac >= LIGHT_FRAC {
+    if r.light_frac >= LIGHT_FRAC && r.dark_frac <= DARK_TOL {
         return Some("light");
     }
     if r.painted_frac >= SOLID_FRAC && r.char_cov >= TEXT_COV {
         return Some("solid-text");
     }
-    if r.painted_frac >= SOLID_FRAC && r.light_frac >= SHELL_LIGHT {
+    if r.painted_frac >= SOLID_FRAC
+        && r.light_frac >= SHELL_LIGHT
+        && r.inner_ink_structs == 0
+    {
         return Some("solid-light");
     }
     if r.ring_ratio >= RING_RATIO && r.interior_frac <= INTERIOR_FRAC {
@@ -687,6 +781,8 @@ mod tests {
             char_cov: 0.0,
             ring_ratio: 0.0,
             interior_frac: 1.0,
+            dark_frac: 0.0,
+            inner_ink_structs: 0,
         }
     }
 
@@ -700,6 +796,8 @@ mod tests {
             char_cov,
             ring_ratio: 0.0,
             interior_frac: 1.0,
+            dark_frac: 0.0,
+            inner_ink_structs: 0,
         }
     }
 
@@ -772,6 +870,8 @@ mod tests {
             h,
             cells: c,
             band,
+            ink: vec![0; w * h],
+            dark: vec![0; w * h],
         }
     }
 
@@ -963,6 +1063,35 @@ mod tests {
     }
 
     #[test]
+    fn interior_ink_structs_shell_vs_card_circles() {
+        // 空壳：深墨只有自己的描边（贴环）→ 0；卡底叠内部大块（226512pt）
+        // 2192 1；小字形（8pt 003c 12pt）2192 0Ff08OSTEP 8def5f8465875b575e95684671675254Ff09
+        let mut g = grid(30, 20, &[]);
+        for cy in 0..20 {
+            for cx in 0..30 {
+                if cx == 0 || cx == 29 || cy == 0 || cy == 19 {
+                    g.cells[cy * 30 + cx] = true;
+                    g.dark[cy * 30 + cx] = 4;
+                }
+            }
+        }
+        assert_eq!(interior_ink_structs(&g, (0, 0, 30, 20)), 0, "63cf8fb98d3473af4e0d8ba1");
+        let mut g2 = grid(30, 20, &[]);
+        for cy in 8..11 {
+            for cx in 10..13 {
+                g2.cells[cy * 30 + cx] = true;
+                g2.dark[cy * 30 + cx] = 8;
+            }
+        }
+        assert_eq!(interior_ink_structs(&g2, (0, 0, 30, 20)), 1);
+        let mut g3 = grid(30, 20, &[]);
+        for cx in 10..12 {
+            g3.cells[10 * 30 + cx] = true;
+            g3.dark[10 * 30 + cx] = 8;
+        }
+        assert_eq!(interior_ink_structs(&g3, (0, 0, 30, 20)), 0);
+    }
+
     fn filter_decor_drops_border_shell_but_keeps_grid_table() {
         // ⑤边框环：ring_ratio ≥0.7 且 interior ≤0.25 → 剔（框内文字已
         // 提取进正文，整壳不截图）；满格表两条件均不命中
