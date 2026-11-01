@@ -854,8 +854,16 @@ mod tests {
             height: 800.0,
             lines: vec![RawLine {
                 y: 100.0,
-                chars: "正文".chars()
-                    .map(|ch| RawChar { ch, x: 0.0, w: 5.0, size: 10.0, mono: false, link: None })
+                chars: "正文"
+                    .chars()
+                    .map(|ch| RawChar {
+                        ch,
+                        x: 0.0,
+                        w: 5.0,
+                        size: 10.0,
+                        mono: false,
+                        link: None,
+                    })
                     .collect(),
             }],
             images: vec![],
@@ -868,7 +876,11 @@ mod tests {
         }
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert_eq!(warnings[0].code, WarningCode::PdfGarbledText);
-        assert!(warnings[0].message.contains("7 处"), "{}", warnings[0].message);
+        assert!(
+            warnings[0].message.contains("7 处"),
+            "{}",
+            warnings[0].message
+        );
     }
 
     #[test]
@@ -879,8 +891,16 @@ mod tests {
             height: 800.0,
             lines: vec![RawLine {
                 y: 100.0,
-                chars: "正文".chars()
-                    .map(|ch| RawChar { ch, x: 0.0, w: 5.0, size: 10.0, mono: false, link: None })
+                chars: "正文"
+                    .chars()
+                    .map(|ch| RawChar {
+                        ch,
+                        x: 0.0,
+                        w: 5.0,
+                        size: 10.0,
+                        mono: false,
+                        link: None,
+                    })
                     .collect(),
             }],
             images: vec![],

@@ -52,7 +52,10 @@ pub(crate) fn strip(pages: &mut [RawPage], chapter_starts: &[u32]) -> usize {
         return 0;
     }
     let bucket_of = |pi: usize| -> usize {
-        chapter_starts.iter().filter(|&&s| (s as usize) <= pi).count()
+        chapter_starts
+            .iter()
+            .filter(|&&s| (s as usize) <= pi)
+            .count()
     };
     let n_buckets = bucket_of(pages.len() - 1) + 1;
     let mut bucket_len = vec![0u32; n_buckets];
@@ -60,8 +63,7 @@ pub(crate) fn strip(pages: &mut [RawPage], chapter_starts: &[u32]) -> usize {
         bucket_len[bucket_of(pi)] += 1;
     }
     let global_threshold = std::cmp::max(3, (pages.len() * 6).div_ceil(10) as u32);
-    let bucket_threshold =
-        |len: u32| -> u32 { std::cmp::max(3, (len * 6).div_ceil(10)) };
+    let bucket_threshold = |len: u32| -> u32 { std::cmp::max(3, (len * 6).div_ceil(10)) };
     let mut global_counts: BTreeMap<String, u32> = BTreeMap::new();
     let mut bucket_counts: BTreeMap<(usize, String), u32> = BTreeMap::new();
     for (pi, page) in pages.iter().enumerate() {
@@ -71,9 +73,7 @@ pub(crate) fn strip(pages: &mut [RawPage], chapter_starts: &[u32]) -> usize {
                 if !text.trim().is_empty() {
                     let pattern = normalize(&text);
                     *global_counts.entry(pattern.clone()).or_insert(0) += 1;
-                    *bucket_counts
-                        .entry((bucket_of(pi), pattern))
-                        .or_insert(0) += 1;
+                    *bucket_counts.entry((bucket_of(pi), pattern)).or_insert(0) += 1;
                 }
             }
         }
@@ -213,10 +213,18 @@ mod tests {
         // 页码 "— x —" 全书 6 次 ≥ 4，全书口径照常剔
         let mut pages = (0..6)
             .map(|i| {
-                let head = if i < 3 { "Chapter One Head" } else { "Chapter Two Head" };
+                let head = if i < 3 {
+                    "Chapter One Head"
+                } else {
+                    "Chapter Two Head"
+                };
                 page(
                     842.0,
-                    vec![line(40.0, head), line(400.0, "Body stays"), line(810.0, "— x —")],
+                    vec![
+                        line(40.0, head),
+                        line(400.0, "Body stays"),
+                        line(810.0, "— x —"),
+                    ],
                 )
             })
             .collect::<Vec<_>>();

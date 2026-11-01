@@ -122,12 +122,7 @@ fn diff_grid(page: &RawPage, pixmap: &mupdf::Pixmap) -> Grid {
         }
     }
     let band = hist.iter().map(dominant_band).collect();
-    Grid {
-        w,
-        h,
-        cells,
-        band,
-    }
+    Grid { w, h, cells, band }
 }
 
 /// 主导亮度带：painted 像素众数带，并列取较低带（确定性）；无 painted → 8。
@@ -303,8 +298,7 @@ pub(crate) fn filter_decor(
         .map(|regs| {
             regs.into_iter()
                 .filter(|r| {
-                    let decor =
-                        r.min_band >= LIGHT_BAND || counts[&decor_key(r.rect)] >= threshold;
+                    let decor = r.min_band >= LIGHT_BAND || counts[&decor_key(r.rect)] >= threshold;
                     if decor {
                         skipped += 1;
                     }
@@ -421,4 +415,3 @@ mod tests {
         assert!(kept.iter().all(|v| v.is_empty()));
     }
 }
-

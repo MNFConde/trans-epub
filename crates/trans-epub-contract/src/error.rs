@@ -72,6 +72,8 @@ pub enum WarningCode {
     PdfNoiseStripped,
     /// pdf 内部 GoTo 链接未能解析为书内锚点，降级纯文本（2026-10-31 增）。
     PdfLinkDegraded,
+    /// pdf 装饰区域剔除（2026-11-01 增）：浅底纹/同位水印不截图，文字照常提取。
+    PdfDecorSkipped,
 }
 
 impl WarningCode {
@@ -94,6 +96,7 @@ impl WarningCode {
             WarningCode::PdfVectorRasterized => "pdf-vector-rasterized",
             WarningCode::PdfNoiseStripped => "pdf-noise-stripped",
             WarningCode::PdfLinkDegraded => "pdf-link-degraded",
+            WarningCode::PdfDecorSkipped => "pdf-decor-skipped",
         }
     }
 }
@@ -129,6 +132,7 @@ mod tests {
             (WarningCode::PdfVectorRasterized, "pdf-vector-rasterized"),
             (WarningCode::PdfNoiseStripped, "pdf-noise-stripped"),
             (WarningCode::PdfLinkDegraded, "pdf-link-degraded"),
+            (WarningCode::PdfDecorSkipped, "pdf-decor-skipped"),
         ];
         for (code, name) in table {
             assert_eq!(code.as_str(), name);
