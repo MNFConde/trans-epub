@@ -13,7 +13,7 @@ mod structure;
 use comrak::Anchorizer;
 use trans_epub_contract::config::ResolvedConfig;
 use trans_epub_contract::error::{BuildError, Warning, WarningCode};
-use trans_epub_contract::frontend::{Frontend, LoadEnv, Outline, OutlineItem, Probe};
+use trans_epub_contract::frontend::{DiagSink, Frontend, LoadEnv, Outline, OutlineItem, Probe};
 use trans_epub_contract::ir::SourceKey;
 use trans_epub_contract::ir::{Asset, AssetData, BookDraft, TocItem};
 use trans_epub_contract::source::{RelPath, Source, Vfs};
@@ -145,7 +145,7 @@ impl Frontend for PdfFrontend {
 
         // 图形区域（表格/矢量）→ 截图追加进 images（差分时按图掩掉）；
         // 返回装饰剔除量，与嵌入小图剔除合并汇总
-        let decor_skipped = detect_regions(&doc, &mut pages, &key, &mut rep);
+        let decor_skipped = detect_regions(&doc, &mut pages, &key, &mut rep, env.diag.as_ref());
         // 嵌入位图高度过滤必须在 detect_regions **之后**：先删会让 diff_grid
         // 失去掩膜对象、小图像素反被当成矢量区域截图（junk 夹具实测踩坑）
         let small_imgs = filter_small_images(&mut pages);
@@ -168,7 +168,7 @@ impl Frontend for PdfFrontend {
         let (ranges, toc) = build_ranges_and_toc(&doc, &pages, &stem, &key, &mut rep);
 
         // 章切片 → 语义流 → HTML
-        let chapter_slices = assign_slices(&pages, &ranges);
+        let chapter_slices = assign_slices(&pages, &ranges, env.diag.as_ref());
         let mut head_pos: Vec<HeadPos> = Vec::new();
         let mut emitted: Vec<(String, String)> = Vec::new();
         let mut degraded = 0usize;
@@ -310,14 +310,16 @@ fn filter_small_images(pages: &mut [RawPage]) -> usize {
 }
 
 /// 图形区域检测（表格/矢量）→ 截图追加进 images；返回装饰剔除量
-///（warning 由 load 与嵌入小图剔除合并汇总）。
+///（warning 由 load 与嵌入小图剔除合并汇总）。诊断行走 `diag`。
 fn detect_regions(
     doc: &mupdf::Document,
     pages: &mut [RawPage],
     key: &SourceKey,
     rep: &mut reporter::Reporter<'_>,
+    diag: Option<&DiagSink>,
 ) -> usize {
     // 先按页收集再落位，避免借用冲突。
+    let mut diag_lines: Vec<String> = Vec::new();
     let page_regions: Vec<Vec<graphics::Region>> = (0..pages.len())
         .map(|pi| {
             let Some(mupdf_page) = doc.load_page(pi as i32).ok() else {
@@ -334,7 +336,9 @@ fn detect_regions(
             let Ok(pixmap) = pixmap else {
                 return Vec::new();
             };
-            graphics::detect_page(&pages[pi], &pixmap)
+            let (regions, lines) = graphics::detect_page(&pages[pi], &pixmap, pi);
+            diag_lines.extend(lines);
+            regions
         })
         .collect();
     // 装饰过滤（浅底纹/同位水印）先于落位——10-contracts「图形区域装饰过滤」
@@ -370,6 +374,11 @@ fn detect_regions(
             Some(key.clone()),
             format!("{vector_shots} 处矢量插图降级为位图"),
         ));
+    }
+    if let Some(d) = diag {
+        for line in &diag_lines {
+            d(line);
+        }
     }
     decor_skipped
 }
@@ -597,7 +606,19 @@ fn doc_title(doc: &mupdf::Document, stem: &str) -> String {
 fn assign_slices<'a>(
     pages: &'a [RawPage],
     ranges: &[Range],
+    diag: Option<&DiagSink>,
 ) -> Vec<Vec<(u32, structure::PageSlice<'a>)>> {
+    // 每页的区域截图 rect（正文剔除用；嵌入图不剔正文）
+    let region_rects: Vec<Vec<(f32, f32, f32, f32)>> = pages
+        .iter()
+        .map(|p| {
+            p.images
+                .iter()
+                .filter(|i| i.region)
+                .map(|i| (i.x0, i.y0, i.x1, i.y1))
+                .collect()
+        })
+        .collect();
     let mut out: Vec<Vec<(u32, structure::PageSlice<'a>)>> =
         (0..ranges.len()).map(|_| Vec::new()).collect();
     for (pi, page) in pages.iter().enumerate() {
@@ -613,13 +634,13 @@ fn assign_slices<'a>(
         const EPS: f32 = 0.5;
         for &(y, ch) in &bounds {
             if let Some(c) = prev_ch {
-                push_slice(&mut out[c], pi, page, prev_y, y - EPS);
+                push_slice(&mut out[c], pi, page, prev_y, y - EPS, &region_rects[pi], diag);
             }
             prev_y = y - EPS;
             prev_ch = Some(ch);
         }
         if let Some(c) = prev_ch {
-            push_slice(&mut out[c], pi, page, prev_y, f32::INFINITY);
+            push_slice(&mut out[c], pi, page, prev_y, f32::INFINITY, &region_rects[pi], diag);
         }
     }
     out
@@ -631,11 +652,40 @@ fn push_slice<'a>(
     page: &'a RawPage,
     y_from: f32,
     y_to: f32,
+    regions: &[(f32, f32, f32, f32)],
+    diag: Option<&DiagSink>,
 ) {
+    const DROP_COV: f32 = 0.7;
     let lines: Vec<&RawLine> = page
         .lines
         .iter()
         .filter(|l| l.y >= y_from && l.y < y_to)
+        .filter(|l| {
+            if regions.is_empty() {
+                return true;
+            }
+            // 区域文字剔除（10-contracts「区域与正文互斥」②）：行被区域
+            // 截图 rect 覆盖 ≥0.7 → 该行以截图为唯一呈现，不进正文流
+            //（OSTEP 表格行 / SA 图内标签"图文双份"的根因）；部分交叠保留
+            let lr = graphics::line_rect(l);
+            let la = graphics::rect_area(lr);
+            if la <= 0.0 {
+                return true;
+            }
+            for rg in regions {
+                let cov = graphics::rect_inter(lr, *rg) / la;
+                if cov >= DROP_COV {
+                    if let Some(d) = diag {
+                        d(&format!(
+                            "pdf p{pi} text-exclude ({:.0},{:.0},{:.0},{:.0}) cov {:.2}",
+                            lr.0, lr.1, lr.2, lr.3, cov
+                        ));
+                    }
+                    return false;
+                }
+            }
+            true
+        })
         .collect();
     let images: Vec<(usize, (f32, f32, f32, f32))> = page
         .images
@@ -1000,7 +1050,7 @@ mod tests {
                 y: 50.0,
             },
         ];
-        let out = assign_slices(&pages, &ranges);
+        let out = assign_slices(&pages, &ranges, None);
         let texts = |sl: &Vec<(u32, structure::PageSlice<'_>)>| -> Vec<String> {
             sl.iter()
                 .flat_map(|(_, s)| s.lines.iter())
@@ -1009,6 +1059,58 @@ mod tests {
         };
         assert_eq!(texts(&out[0]), ["edge"], "EPS 外扩把起点前一行留给前章");
         assert_eq!(texts(&out[1]), ["tail"]);
+    }
+
+    #[test]
+    fn assign_slices_drops_lines_covered_by_region_screenshots() {
+        // 区域文字剔除：被区域截图 rect 覆盖 ≥70% 的行不进正文流
+        //（OSTEP 表格行/SA 图内标签"图文双份"的根因）；30% 部分交叠保留
+        let mk = |y: f32, text: &str| RawLine {
+            y,
+            chars: text
+                .chars()
+                .enumerate()
+                .map(|(i, ch)| RawChar {
+                    ch,
+                    x: 60.0 + i as f32 * 8.0,
+                    w: 8.0,
+                    size: 10.0,
+                    mono: false,
+                    link: None,
+                })
+                .collect(),
+        };
+        let region_img = |region: bool| RawImage {
+            x0: 50.0,
+            y0: 95.0,
+            x1: 300.0,
+            y1: 205.0,
+            data: vec![],
+            region,
+        };
+        let pages = vec![RawPage {
+            width: 500.0,
+            height: 800.0,
+            lines: vec![
+                mk(110.0, "row1"), // 框 100..110 全含于区域 y 95..205 → 剔
+                mk(220.0, "para"), // 区外 → 留
+                mk(212.0, "half"), // 顶 202..212 与区域底 205 交 3pt/10pt=30% → 留
+            ],
+            images: vec![region_img(true)],
+            links: vec![],
+        }];
+        let ranges = vec![Range {
+            title: "a".into(),
+            page: 0,
+            y: 0.0,
+        }];
+        let out = assign_slices(&pages, &ranges, None);
+        let texts: Vec<String> = out[0]
+            .iter()
+            .flat_map(|(_, s)| s.lines.iter())
+            .map(|l| restore::line_text(&l.chars).text)
+            .collect();
+        assert_eq!(texts, ["para", "half"], "区域覆盖行剔除、部分交叠保留: {texts:?}");
     }
 
     #[test]

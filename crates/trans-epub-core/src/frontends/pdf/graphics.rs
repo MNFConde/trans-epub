@@ -2,10 +2,16 @@
 //! 粗网格掩码差分的连通域——表格（横竖长直线多）截图 + 放弃语义重建，
 //! 其余判矢量插图截图。嵌入位图不在差分面（由 extract 走自己的出口）。
 
-use super::{RawChar, RawPage, extract::render_png};
+use super::{RawChar, RawLine, RawPage, extract::render_png};
 
 /// 对一页发现图形区域并渲染 PNG（失败的区域跳过，不留半成品）。
-pub(crate) fn detect_page(page: &RawPage, pixmap: &mupdf::Pixmap) -> Vec<Region> {
+/// 返回（区域列表, diag 诊断行）。
+pub(crate) fn detect_page(
+    page: &RawPage,
+    pixmap: &mupdf::Pixmap,
+    page_no: usize,
+) -> (Vec<Region>, Vec<String>) {
+    let mut diag = Vec::new();
     let grid = diff_grid(page, pixmap);
     let mut regions = Vec::new();
     for ((x0, y0, x1, y1), light_frac, painted_frac) in components(&grid) {
@@ -18,12 +24,20 @@ pub(crate) fn detect_page(page: &RawPage, pixmap: &mupdf::Pixmap) -> Vec<Region>
             continue; // 整页背景
         }
         let kind = classify(&grid, x0, y0, x1, y1);
-        let rect = (
+        let cell_rect = (
             x0 as f32 * CELL,
             y0 as f32 * CELL,
             x1 as f32 * CELL,
             y1 as f32 * CELL,
         );
+        let (rect, yields) = snap_region(cell_rect, page);
+        if yields > 0 {
+            diag.push(format!(
+                "pdf p{page_no} snap ({:.0},{:.0},{:.0},{:.0})→({:.0},{:.0},{:.0},{:.0}) 让位 {yields} 行",
+                cell_rect.0, cell_rect.1, cell_rect.2, cell_rect.3,
+                rect.0, rect.1, rect.2, rect.3
+            ));
+        }
         let char_cov = char_coverage(rect, page);
         match crop_png(pixmap, rect) {
             Ok(png) => regions.push(Region {
@@ -37,7 +51,7 @@ pub(crate) fn detect_page(page: &RawPage, pixmap: &mupdf::Pixmap) -> Vec<Region>
             Err(_) => continue,
         }
     }
-    regions
+    (regions, diag)
 }
 
 /// 字符框（掩膜与字符覆盖共用口径）：x..x+w、y-0.88×size..y+0.25×size。
@@ -57,6 +71,64 @@ fn char_box(line_y: f32, c: &RawChar) -> (f32, f32, f32, f32) {
 const TOP_FACTOR: f32 = 0.88;
 /// 字符框下沿系数（×字号）：Latin 下伸部 ~0.2，留 0.05 余量。
 const BOTTOM_FACTOR: f32 = 0.25;
+
+/// 行矩形（行让位与正文剔除共用口径）：首字符 x..末字符 x+w、
+/// y-max(size)..y（与 structure.rs Item::rect 的行支路一致）。
+pub(crate) fn line_rect(line: &RawLine) -> (f32, f32, f32, f32) {
+    let x0 = line.chars.first().map_or(0.0, |c| c.x);
+    let x1 = line.chars.last().map_or(0.0, |c| c.x + c.w);
+    let top = line.chars.iter().map(|c| c.size).fold(0.0_f32, f32::max);
+    (x0, line.y - top, x1, line.y)
+}
+
+/// 矩形面积（负宽高按 0）。
+pub(crate) fn rect_area(r: (f32, f32, f32, f32)) -> f32 {
+    (r.2 - r.0).max(0.0) * (r.3 - r.1).max(0.0)
+}
+
+/// 矩形交叠面积。
+pub(crate) fn rect_inter(a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)) -> f32 {
+    rect_area((a.0.max(b.0), a.1.max(b.1), a.2.min(b.2), a.3.min(b.3)))
+}
+
+/// 行让位（纯函数，10-contracts「区域与正文互斥」①）：与 bbox 部分相交
+/// （行被覆盖率 <0.9）且大半在沿外的行，bbox 沿其所在侧收到行外侧
+/// +0.5pt——裁剪不截半行（题注/邻行上半截入图的兜底）；全含行不动作
+/// （交正文剔除）。返回（修正 bbox, 让位次数）。
+pub(crate) fn snap_region(
+    rect: (f32, f32, f32, f32),
+    page: &RawPage,
+) -> ((f32, f32, f32, f32), usize) {
+    const GAP: f32 = 0.5;
+    const FULL: f32 = 0.9;
+    let mut r = rect;
+    let mut yields = 0usize;
+    for line in &page.lines {
+        let lr = line_rect(line);
+        let la = rect_area(lr);
+        if la <= 0.0 {
+            continue;
+        }
+        let cov = rect_inter(lr, r) / la;
+        if cov <= 0.0 || cov >= FULL {
+            continue;
+        }
+        if lr.1 < r.1 && lr.3 < r.3 {
+            // 只跨上沿：行大半在沿上 → 顶沿让到行底之下
+            if r.1 - lr.1 >= lr.3 - r.1 {
+                r.1 = (lr.3 + GAP).min(r.3 - 1.0);
+                yields += 1;
+            }
+        } else if lr.3 > r.3 && lr.1 > r.1 {
+            // 只跨下沿：行大半在沿下 → 底沿让到行顶之上
+            if lr.3 - r.3 >= r.3 - lr.1 {
+                r.3 = (lr.1 - GAP).max(r.1 + 1.0);
+                yields += 1;
+            }
+        }
+    }
+    (r, yields)
+}
 
 /// 字符框与区域的面积交叠占比（纯函数）：Σ(char∩rect) / rect 面积。
 /// 字符框口径与 [`text_image_mask`] 一致（经 [`char_box`]）。
@@ -645,6 +717,59 @@ mod tests {
         };
         let masked = text_image_mask(&page, 100, 200, 1.0, 1.0);
         assert!(masked[89 * 100 + 12], "字形上沿带（y=89）应已掩");
+    }
+
+    /// 等宽 20 字行（x 40..200、size 12）。
+    fn line_at(y: f32) -> RawLine {
+        RawLine {
+            y,
+            chars: (0..20)
+                .map(|i| RawChar {
+                    ch: '字',
+                    x: 40.0 + i as f32 * 8.0,
+                    w: 8.0,
+                    size: 12.0,
+                    mono: false,
+                    link: None,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn snap_region_yields_top_and_bottom_to_partial_lines() {
+        // 题注行 y=95（框 83..95）大半在区域上沿之外 → 顶沿让到行底 +0.5；
+        // 下段行 y=213（框 201..213）大半在底沿之外 → 底沿让到行顶 -0.5。
+        // 裁剪不再截半行（OSTEP 表4.1 题注上半截入图的根因）。
+        let page = RawPage {
+            width: 400.0,
+            height: 400.0,
+            lines: vec![line_at(95.0), line_at(213.0)],
+            images: vec![],
+            links: vec![],
+        };
+        let (r, yields) = snap_region((50.0, 90.0, 300.0, 205.0), &page);
+        assert_eq!(yields, 2, "两行各让一次");
+        assert!((r.1 - 95.5).abs() < 1e-5, "顶沿让到题注行底之下: {}", r.1);
+        assert!((r.3 - 200.5).abs() < 1e-5, "底沿让到下段行顶之上: {}", r.3);
+        assert!(r.1 < r.3, "让位不得翻转 bbox");
+    }
+
+    #[test]
+    fn snap_region_keeps_fully_covered_and_outside_lines() {
+        // 全含行（表格行，交正文剔除；覆盖率 0.9375 ≥0.9）不动作；
+        // 区外行不动作
+        let page = RawPage {
+            width: 400.0,
+            height: 400.0,
+            lines: vec![line_at(100.0), line_at(30.0)],
+            images: vec![],
+            links: vec![],
+        };
+        let region = (50.0, 85.0, 300.0, 205.0);
+        let (r, yields) = snap_region(region, &page);
+        assert_eq!(yields, 0);
+        assert_eq!(r, region);
     }
 
     #[test]
