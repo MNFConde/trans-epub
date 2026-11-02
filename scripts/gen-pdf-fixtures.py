@@ -37,6 +37,7 @@ from reportlab import rl_config
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.units import mm
+from reportlab.lib.utils import ImageReader
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.enums import TA_LEFT
 from reportlab.platypus import (BaseDocTemplate, PageTemplate, Frame, Paragraph,
@@ -122,6 +123,24 @@ def decor_on_page(canvas, doc):
     draw_diamond(canvas, W - 40 * mm, 40 * mm, 12 * mm, 0.4)
     draw_diamond(canvas, 40 * mm + (canvas.getPageNumber() % 4) * 30, H - 40 * mm,
                  12 * mm, 0.94)
+    canvas.restoreState()
+
+
+def foot_on_page(canvas, doc):
+    # 页脚位置系列夹具页（2026-11-02 增）：recto（奇数页）右下"节名 | 页码"
+    # 三个独立文本对象（间距拉大，让 stext 分成三行——Go 机翻书的实形），
+    # 节名每 4 页一换；verso（偶数页）左下章名。文本两路都不达线，只有
+    # "全书同奇偶最外沿行组"位置系列能剔
+    n = canvas.getPageNumber()
+    canvas.saveState()
+    canvas.setFont("Helvetica", 9)
+    if n % 2 == 1:
+        sec = ("Section Alpha", "Section Beta", "Section Gamma")[(n - 1) // 4]
+        canvas.drawRightString(W - 25 * mm, 12 * mm, "%d" % n)
+        canvas.drawRightString(W - 45 * mm, 12 * mm, "|")
+        canvas.drawRightString(W - 62 * mm, 12 * mm, sec)
+    else:
+        canvas.drawString(25 * mm, 12 * mm, "Chapter One")
     canvas.restoreState()
 
 
@@ -356,6 +375,21 @@ def build_decor():
     doc.build(story)
 
 
+def build_foot():
+    # 页脚位置系列夹具（2026-11-02 增）：12 页单章——recto 节名各 2 页（< 3）、
+    # verso 章名 6/12 页（< 全书阈值 8）、页码单独成行 6 次（< 8）：文本
+    # 两路全不达线；同奇偶各 6 页 ≥ max(3, ceil(3.6)) → 位置系列剔。
+    # 机翻书扁平书签小桶漏节脚（Go 第一章 7 处）的复刻
+    doc = BookDoc("foot.pdf", page_decorator=foot_on_page)
+    story = [Paragraph("Foot Chapter", H1)]
+    for i in range(12):
+        story.append(Paragraph("Page %d body text stays in the flow while the running "
+                               "foot is stripped by position." % (i + 1), BODY))
+        if i < 11:
+            story.append(PageBreak())
+    doc.build(story)
+
+
 def build_junk():
     # 非内容图形夹具（2026-11-01 增）：嵌入图高度判据（16×16 圆点/24×16
     # 页码条/288×24 文字条带剔，40×40 真插图留——防过杀钉子）+ 中灰实心
@@ -417,7 +451,9 @@ class CardWithCircles(Flowable):
 
     def draw(self):
         c = self.canv
-        c.drawImage(self.png, 0, 0, width=self.width, height=self.height)
+        # ImageReader 而非路径串：reportlab 按路径串做 XObject 名摘要，
+        # 不同 cwd/盘符写法会让同内容夹具字节漂移；按像素数据摘要才确定
+        c.drawImage(ImageReader(self.png), 0, 0, width=self.width, height=self.height)
         c.saveState()
         c.setLineWidth(0.45)
         c.setStrokeColor(colors.Color(0.2, 0.2, 0.2))
@@ -497,6 +533,7 @@ if __name__ == "__main__":
     build_scan()
     build_nobm()
     build_decor()
+    build_foot()
     build_junk()
     build_overlay()
     multi = os.path.join(OUT, "multi")

@@ -1,6 +1,8 @@
 //! 噪音剔除（纯函数）：页眉/页脚/页码跨页重复模式检测。
 //! 口径 10-contracts.md「pdf 前端」：±8% 页高外沿带内、规范化文本跨页
-//! 出现 ≥ max(3, 60% 页数) 判噪音；总页数 < 3 不启用。
+//! 出现 ≥ max(3, 60% 页数) 判噪音（全书/章界桶两路）；第三路**位置系列**：
+//! 全书同奇偶页同带的最外沿短行组按 y 档计数，不比文本（节级页脚文案随
+//! 节变）。总页数 < 3 不启用。
 
 use std::collections::BTreeMap;
 
@@ -12,6 +14,15 @@ use super::{RawLine, RawPage};
 const TOP_BAND: f32 = 0.08;
 /// 底部带：基线 y > 页高 92%。
 const BOTTOM_BAND: f32 = 0.92;
+/// 位置系列：最外沿行组的并列容差（页高占比）。
+const SERIES_TIE: f32 = 0.01;
+/// 位置系列：y 档宽度（页高占比）——机翻书页脚 y 实测抖动 ±3pt。
+const SERIES_BUCKET: f32 = 0.02;
+/// 位置系列：候选行宽上限（页宽占比）——满宽正文/长脚注不是运行元素。
+const SERIES_MAX_WIDTH: f32 = 0.5;
+/// 位置系列：候选行组与页内最近其他行的最小间距（行字号倍数）——
+/// 段末短行与上一行是正常行距，运行元素与正文之间是空档。
+const SERIES_GAP_FACTOR: f32 = 2.0;
 
 /// 规范化：数字 → `#`、空白收敛为单空格、去首尾空白。
 /// 同型页码（— 3 — / — 4 —）归一为同一模式。
@@ -43,6 +54,58 @@ pub(crate) fn normalize(text: &str) -> String {
 
 fn in_band(line: &RawLine, page: &RawPage) -> bool {
     line.y < TOP_BAND * page.height || line.y > BOTTOM_BAND * page.height
+}
+
+/// 位置系列候选：(y 档, 最外沿行组的行下标)；None = 该页该带无候选。
+type SeriesCandidate = Option<(i32, Vec<usize>)>;
+
+/// 位置系列候选（某页某带）：最外沿行组的 (y 档, 行下标)；行组含非短行或
+/// 与页内最近其他行间距不足（正文伸进带内）则不是候选。
+fn series_candidate(page: &RawPage, bottom: bool) -> SeriesCandidate {
+    let h = page.height;
+    let in_this_band = |l: &RawLine| {
+        if bottom {
+            l.y > BOTTOM_BAND * h
+        } else {
+            l.y < TOP_BAND * h
+        }
+    };
+    let extreme = page
+        .lines
+        .iter()
+        .filter(|l| in_this_band(l))
+        .map(|l| l.y)
+        .reduce(|a, b| if bottom { a.max(b) } else { a.min(b) })?;
+    let tie = SERIES_TIE * h;
+    let group: Vec<usize> = page
+        .lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| in_this_band(l) && (l.y - extreme).abs() <= tie)
+        .map(|(i, _)| i)
+        .collect();
+    let max_width = SERIES_MAX_WIDTH * page.width;
+    let mut max_size = 0f32;
+    for &i in &group {
+        let line = &page.lines[i];
+        let (x0, _, x1, _) = super::graphics::line_rect(line);
+        if x1 - x0 > max_width {
+            return None;
+        }
+        max_size = line.chars.iter().fold(max_size, |m, c| m.max(c.size));
+    }
+    let nearest = page
+        .lines
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !group.contains(i))
+        .map(|(_, l)| l.y)
+        .filter(|&y| if bottom { y < extreme } else { y > extreme })
+        .reduce(|a, b| if bottom { a.max(b) } else { a.min(b) });
+    if nearest.is_some_and(|y| (extreme - y).abs() < SERIES_GAP_FACTOR * max_size) {
+        return None;
+    }
+    Some(((extreme / (SERIES_BUCKET * h)).round() as i32, group))
 }
 
 /// 原地剔除噪音行，返回剔除行数。跨页证据不足（< 3 页 / 次数不够）不动。
@@ -100,20 +163,56 @@ pub(crate) fn strip(
                 .or_insert_with(|| format!("bucket {n}/{thr}"));
         }
     }
-    if noise.is_empty() {
+    // 位置系列（第三路）：全书同奇偶同带最外沿行组按 y 档计页数——文本
+    // 两路在扁平书签（桶 ≤5 页、阈值恒落 3 下限）下是在赌桶边界，位置
+    // 才是运行元素的稳定签名
+    let mut parity_pages = [0u32; 2];
+    let mut series_pages: BTreeMap<(usize, bool, i32), u32> = BTreeMap::new();
+    let mut candidates: Vec<[SeriesCandidate; 2]> = Vec::with_capacity(pages.len());
+    for (pi, page) in pages.iter().enumerate() {
+        parity_pages[pi % 2] += 1;
+        let cand = [series_candidate(page, false), series_candidate(page, true)];
+        for (bi, c) in cand.iter().enumerate() {
+            if let Some((yb, _)) = c {
+                *series_pages.entry((pi % 2, bi == 1, *yb)).or_insert(0) += 1;
+            }
+        }
+        candidates.push(cand);
+    }
+    let series_threshold =
+        |parity: usize| -> u32 { std::cmp::max(3, (parity_pages[parity] * 6).div_ceil(10)) };
+    let mut series_strip: BTreeMap<(usize, usize), String> = BTreeMap::new();
+    for (pi, cand) in candidates.iter().enumerate() {
+        for (bi, c) in cand.iter().enumerate() {
+            if let Some((yb, idxs)) = c {
+                let n = series_pages[&(pi % 2, bi == 1, *yb)];
+                let thr = series_threshold(pi % 2);
+                if n >= thr {
+                    for &i in idxs {
+                        series_strip.insert((pi, i), format!("series {n}/{thr}"));
+                    }
+                }
+            }
+        }
+    }
+    if noise.is_empty() && series_strip.is_empty() {
         return 0;
     }
     let mut stripped = 0;
     for (pi, page) in pages.iter_mut().enumerate() {
         let (top, bottom) = (TOP_BAND * page.height, BOTTOM_BAND * page.height);
         let before = page.lines.len();
+        let mut idx = 0usize;
         page.lines.retain(|line| {
+            let i = idx;
+            idx += 1;
             let in_band = line.y < top || line.y > bottom;
             if !in_band {
                 return true;
             }
             let pattern = normalize(&super::restore::line_text(&line.chars).text);
-            match noise.get(&pattern) {
+            let route = noise.get(&pattern).or_else(|| series_strip.get(&(pi, i)));
+            match route {
                 Some(route) => {
                     if let Some(d) = diag {
                         d(&format!(
@@ -210,11 +309,12 @@ mod tests {
 
     #[test]
     fn below_threshold_pattern_kept() {
-        // 只出现 2 次的带内行（< max(3, 3)）不剔
+        // 只出现 2 次且不在系列位置（y 档不同于其他页的最外沿）的带内行
+        //（< max(3, 3)）不剔
         let mut pages = (0..5)
             .map(|i| {
                 let lines = if i < 2 {
-                    vec![line(40.0, "Rare header"), line(810.0, "— x —")]
+                    vec![line(55.0, "Rare header"), line(810.0, "— x —")]
                 } else {
                     vec![line(40.0, "Common header"), line(810.0, "— x —")]
                 };
@@ -231,6 +331,88 @@ mod tests {
             }
         }
         assert_eq!(rare, 2);
+    }
+
+    fn texts(p: &RawPage) -> Vec<String> {
+        p.lines
+            .iter()
+            .map(|l| super::super::restore::line_text(&l.chars).text)
+            .collect()
+    }
+
+    #[test]
+    fn position_series_strips_alternating_section_footers() {
+        // 8 页：偶页章脚 "Chapter One"（4 次 < 全书阈值 5）、奇页节脚文案逐页
+        // 不同（各 1 次）——文本两路都不达线；同奇偶同带最外沿同档各 4 页
+        // ≥ max(3, ceil(2.4))=3 → 位置系列全剔，页中正文不动
+        let mut pages = (0..8)
+            .map(|i| {
+                let foot = if i % 2 == 0 {
+                    "Chapter One".to_string()
+                } else {
+                    format!("Section {}", (b'A' + (i / 2) as u8) as char)
+                };
+                page(842.0, vec![line(400.0, "Body stays"), line(810.0, &foot)])
+            })
+            .collect::<Vec<_>>();
+        let stripped = strip(&mut pages, &[], None);
+        assert_eq!(stripped, 8, "{stripped}");
+        for p in &pages {
+            assert_eq!(texts(p), ["Body stays".to_string()], "{:?}", texts(p));
+        }
+    }
+
+    #[test]
+    fn position_series_spares_wide_extreme_lines() {
+        // 带内最外沿是满宽行（> 50% 页宽，文案逐页不同）：正文伸进带内，
+        // 不是运行元素候选
+        let mut pages = (0..6)
+            .map(|i| {
+                let wide = format!("{} page {}", "x".repeat(60), (b'a' + i as u8) as char);
+                page(842.0, vec![line(400.0, "Body stays"), line(810.0, &wide)])
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(strip(&mut pages, &[], None), 0);
+    }
+
+    #[test]
+    fn position_series_requires_gap_from_body() {
+        // 最外沿短行上方 15pt 紧贴一行（正常行距 < 2×10）→ 段末短行不剔；
+        // 上方行推远到 30pt → 运行元素，剔
+        fn book(gap: f32) -> Vec<RawPage> {
+            (0..6)
+                .map(|i| {
+                    let c = (b'a' + i as u8) as char;
+                    page(
+                        842.0,
+                        vec![
+                            line(400.0, "Body stays"),
+                            line(810.0 - gap, &format!("{} tail {c}", "y".repeat(60))),
+                            line(810.0, &format!("end {c}")),
+                        ],
+                    )
+                })
+                .collect()
+        }
+        let mut tight = book(15.0);
+        assert_eq!(strip(&mut tight, &[], None), 0, "紧贴正文的段末短行不剔");
+        let mut loose = book(30.0);
+        assert_eq!(strip(&mut loose, &[], None), 6, "空档之外的短行是运行元素");
+    }
+
+    #[test]
+    fn position_series_needs_three_same_parity_pages() {
+        // 4 页只有奇页有短脚（2 页）< max(3, ceil(1.2)) → 不剔
+        let mut pages = (0..4)
+            .map(|i| {
+                let mut lines = vec![line(400.0, "Body stays")];
+                if i % 2 == 1 {
+                    lines.push(line(810.0, &format!("Sec {}", (b'A' + i as u8) as char)));
+                }
+                page(842.0, lines)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(strip(&mut pages, &[], None), 0);
     }
 
     #[test]

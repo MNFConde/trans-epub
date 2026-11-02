@@ -266,6 +266,34 @@ fn decor_regions_filtered_but_content_kept() {
 }
 
 #[test]
+fn alternating_section_footers_stripped_by_position_series() {
+    // 噪音剔除第三路（10-contracts「噪音剔除」位置系列）：foot 夹具 recto
+    // 节名随页段变（各 2 页）、verso 章名 6/12 页、页码独立成行——文本两路
+    // 全不达线，只有"全书同奇偶最外沿行组"位置系列能剔；正文一行不少
+    let output = convert_pdf("pdf/foot");
+    let codes: Vec<_> = output.report.warnings.iter().map(|w| w.code).collect();
+    assert!(codes.contains(&WarningCode::PdfNoiseStripped), "{codes:?}");
+    let plain = crate::support::plain_text(&utf8("OEBPS/Text/ch00001.xhtml", &output));
+    for foot in [
+        "Section Alpha",
+        "Section Beta",
+        "Section Gamma",
+        "Chapter One",
+    ] {
+        assert!(
+            !plain.contains(foot),
+            "{foot} 是运行页脚，应被位置系列剔除: {plain}"
+        );
+    }
+    for n in 1..=12 {
+        assert!(
+            plain.contains(&format!("Page {n} body text")),
+            "第 {n} 页正文须完整在流: {plain}"
+        );
+    }
+}
+
+#[test]
 fn junk_images_and_backdrop_boxes_filtered_but_real_figure_kept() {
     // 非内容图形过滤（10-contracts「嵌入图过滤」+「装饰过滤」①②③）：
     // 微型位图（16×16 圆点/24×16 页码条）、细长文字条带（288×24）走高度
