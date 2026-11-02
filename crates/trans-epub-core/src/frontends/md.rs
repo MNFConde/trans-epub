@@ -728,7 +728,8 @@ fn load_chapter(
 }
 
 /// comrak 渲染（mdbook 前端共用：三种来源进 pipeline 时同型，义务清单第 6 条）。
-pub(crate) fn render_markdown(md: &str, cfg: &MarkdownCfg) -> String {
+#[doc(hidden)]
+pub fn render_markdown(md: &str, cfg: &MarkdownCfg) -> String {
     let mut options = comrak::Options::default();
     options.extension.table = cfg.gfm;
     options.extension.strikethrough = cfg.gfm;

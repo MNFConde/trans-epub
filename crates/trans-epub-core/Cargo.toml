@@ -43,7 +43,15 @@ trans-epub-contract = { path = "../trans-epub-contract", features = ["test-util"
 # CommonMark spec 语料批测（behavior/commonmark_spec.rs）
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# 微基准（docs/testing/organization.md「微基准纪律」）：只进 dev 面不进
+# 发布产物；MSRV 门 --all-targets 会编译 bench，criterion 0.5 MSRV 1.70 兼容
+criterion = "0.5"
 
 [[test]]
 name = "integration"
 path = "tests/main.rs"
+
+[[bench]]
+name = "hotspots"
+path = "benches/hotspots.rs"
+harness = false

@@ -26,7 +26,8 @@ const PARA_FACTOR: f32 = 0.6;
 
 /// 全文档统计：正文字号 = 按字符数加权的 0.1pt 档众数。
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct DocStats {
+#[doc(hidden)]
+pub struct DocStats {
     pub body_size: f32,
 }
 
@@ -90,7 +91,8 @@ fn is_caption(text: &str) -> bool {
 
 /// 页内切片：章节切分后的一页内容（行/图都是页字段的借用 +
 /// 图用页 images 下标回指）。
-pub(crate) struct PageSlice<'a> {
+#[doc(hidden)]
+pub struct PageSlice<'a> {
     pub lines: Vec<&'a RawLine>,
     /// (page.images 下标, rect)。
     pub images: Vec<(usize, (f32, f32, f32, f32))>,
@@ -98,7 +100,8 @@ pub(crate) struct PageSlice<'a> {
 
 /// 阅读顺序原子。
 #[derive(Debug, Clone)]
-pub(crate) enum Item<'a> {
+#[doc(hidden)]
+pub enum Item<'a> {
     Line(&'a RawLine),
     /// slice.images 下标。
     Image(usize),
@@ -120,7 +123,8 @@ impl Item<'_> {
 
 /// 单页切片阅读顺序：XY-cut（先纵后横交替递归，取最大不跨越间隙），
 /// 叶层按 (y, x) 排序。
-pub(crate) fn order_slice<'a>(slice: &PageSlice<'a>, stats: &DocStats) -> Vec<Item<'a>> {
+#[doc(hidden)]
+pub fn order_slice<'a>(slice: &PageSlice<'a>, stats: &DocStats) -> Vec<Item<'a>> {
     let mut items: Vec<Item<'a>> = slice.lines.iter().map(|l| Item::Line(l)).collect();
     items.extend((0..slice.images.len()).map(Item::Image));
     if items.len() <= 1 {

@@ -197,7 +197,8 @@ const SHELL_LIGHT: f32 = 0.75;
 const JUNK_H: f32 = 32.0;
 
 #[derive(Debug)]
-pub(crate) enum RegionKind {
+#[doc(hidden)]
+pub enum RegionKind {
     Table,
     Vector,
 }
@@ -312,7 +313,8 @@ const DARK_INK: u8 = 160;
 /// 叠了真墨（发丝线圆圈等）的浅底卡实测 ~0.3-0.5%，取 0.1% 分界。
 const DARK_TOL: f32 = 0.001;
 
-pub(crate) struct Region {
+#[doc(hidden)]
+pub struct Region {
     pub rect: (f32, f32, f32, f32),
     /// 墨迹核心 rect（10-contracts「区域与正文互斥」墨迹核心防线）：直线 run
     /// 骨架的包围盒（夹进 rect），无骨架 = rect。正文剔除按它判，裁剪/让位
@@ -673,7 +675,8 @@ fn repeat_threshold(page_count: usize) -> u32 {
 /// 60% 页数)（页花饰/同位水印，含深色）；⑤边框环 = 外环占比 ≥0.7 且
 /// 内部密度 ≤0.25（细边框空壳）。返回（保留区域按页, 剔除总数, diag
 /// 逐件剔除理由行）。
-pub(crate) fn filter_decor(
+#[doc(hidden)]
+pub fn filter_decor(
     page_regions: Vec<Vec<Region>>,
     page_count: usize,
 ) -> (Vec<Vec<Region>>, usize, Vec<String>) {

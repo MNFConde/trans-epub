@@ -10,6 +10,13 @@ mod noise;
 mod restore;
 mod structure;
 
+// 内部热点函数与输入类型放宽给 benches/ 微基准（#[doc(hidden)]，非承诺
+// API）；子模块本身保持私有，只 re-export 这一扇面。
+#[doc(hidden)]
+pub use graphics::{Region, RegionKind, filter_decor};
+#[doc(hidden)]
+pub use structure::{DocStats, Item, PageSlice, order_slice};
+
 use comrak::Anchorizer;
 use trans_epub_contract::config::ResolvedConfig;
 use trans_epub_contract::error::{BuildError, Warning, WarningCode};
@@ -21,9 +28,12 @@ use trans_epub_contract::source::{RelPath, Source, Vfs};
 use crate::reporter;
 
 // —— 中间模型（页 → 行 → 字符；链接/图为页附属） ——
+// RawChar/RawLine 及下方 re-export 的内部热点函数以 #[doc(hidden)] pub
+// 放宽，仅供 benches/ 微基准构造输入，非承诺 API（organization.md 纪律）。
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct RawChar {
+#[doc(hidden)]
+pub struct RawChar {
     pub ch: char,
     /// 字形原点 x。
     pub x: f32,
@@ -41,7 +51,8 @@ pub(crate) struct RawChar {
 
 /// 视觉行（mupdf line 粒度），`y` 为首字符基线。
 #[derive(Debug)]
-pub(crate) struct RawLine {
+#[doc(hidden)]
+pub struct RawLine {
     pub y: f32,
     pub chars: Vec<RawChar>,
 }
