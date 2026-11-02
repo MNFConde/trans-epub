@@ -51,7 +51,8 @@ authoring_mode: ai_generated
 
 - 修复提交里同时包含触发原缺陷的输入（截断字节 / 越界声明 / 篡改内容 / 异常 href），断言修复后的行为（拒绝 / 降级 / None），不是只测 happy path；
 - 测试名或注释指回缺陷背景（如"修复前这里是裸切片 panic"），保留考古线索；
-- 现行案例：robots 误拒（`fetch_direct` 三处代码曾零测试，2026-10 补 `fetch_direct_skips_robots_while_fetch_stay_bound`）、ttf name 表越界 panic（2026-10 修复随负例组）。
+- 现行案例：robots 误拒（`fetch_direct` 三处代码曾零测试，2026-10 补 `fetch_direct_skips_robots_while_fetch_stay_bound`）、ttf name 表越界 panic（2026-10 修复随负例组）；
+- **批量改写（perl/脚本）会静默丢测试属性**：一条测试函数丢了 `#[test]` 就从未运行过且门禁全绿（2026-11-02 实证，graphics.rs 一条补回即过）——探测器是 `cargo clippy --all-targets` 的 dead_code 警告（`fn xxx is never used`）；批量改写后该警告必须清零，出现即查是不是测试没了 `#[test]`。
 
 ## 故障注入与已知不可测项
 

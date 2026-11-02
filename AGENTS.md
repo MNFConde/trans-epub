@@ -30,7 +30,8 @@ trans-epub —— markdown / mdBook / 静态文档站 / 非扫描版 PDF → EPU
 
 ## 质量约束
 
-- 代码门禁：`cargo fmt --check` → `cargo clippy -D warnings` → `cargo test`。
+- 代码门禁：`cargo fmt --check` → `cargo clippy -D warnings` → `cargo test`。本机标准路径 = `scripts/wsl-gate.sh`（Defender 误报时代构建/测试全走 WSL 副本；WSL 工具链即 CI stable 口径，fmt 先在 Windows `cargo fmt --all` 对齐）。
 - 产物验收：epubcheck 全绿（`scripts/epubcheck.sh`）+ golden 字节回归（`UPDATE_GOLDEN=1` 再生，diff 人工确认）+ 真机抽验（`docs/testing/manual-checklist.md`）。
-- 提交信息遵循 Conventional Commits（类型: 主题，正文解释为什么）；`.githooks/commit-msg` 钩子强制格式（新克隆一次性安装：`git config core.hooksPath .githooks`）。
+- 提交信息遵循 Conventional Commits（类型: 主题，正文解释为什么）；`.githooks/commit-msg` 钩子强制格式（新克隆一次性安装：`git config core.hooksPath .githooks`；python 探测四级 python3/python/py/`uv run`，全无才告警放行——提交输出里出现"跳过格式校验"即视为门失效，要修环境）。
+- 中文写入防线：AI 侧写入偶发把汉字写坏成 U+FFFD（U+FFFD）——提交前 `grep -c $'\xEF\xBF\xBD'` 过一遍改动文件与提交信息（信息走文件 `-F`），命中按字节 perl 修，不得带进提交。
 - 文档门禁：`python scripts/check-links.py` / `check-frontmatter.py` / `check-markers.py` 对 docs/ 全绿（台账见 `scripts/scripts.md`）。
