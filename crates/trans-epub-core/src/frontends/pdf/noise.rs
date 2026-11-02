@@ -245,6 +245,7 @@ mod tests {
                 w: 5.0,
                 size: 10.0,
                 mono: false,
+                bold: false,
                 link: None,
             })
             .collect();

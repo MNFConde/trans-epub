@@ -390,6 +390,39 @@ def build_foot():
     doc.build(story)
 
 
+def build_mt():
+    # 机翻重排夹具（2026-11-02 增）：译文回填原文本框把小节标题字号拉平到
+    # 正文号（10.5，粗体）——字号聚类只剩 20pt 章题一档；粗体独立短行按
+    # 上下行距判 h2（字号档数 1 + 1）。反例同页：粗体题注（Figure 前缀）、
+    # 紧贴正文的粗体 NOTE 标签（下行距 4.5 ≤ 6.3）都不是标题
+    mt_head = ParagraphStyle("mthead", fontName="Helvetica-Bold", fontSize=10.5, leading=15,
+                             spaceBefore=10, spaceAfter=6)
+    mt_label = ParagraphStyle("mtlabel", fontName="Helvetica-Bold", fontSize=10.5, leading=15,
+                              spaceBefore=10, spaceAfter=0)
+    tight = ParagraphStyle("tight", parent=BODY, spaceBefore=0)
+    doc = BookDoc("mt.pdf")
+    story = [
+        Paragraph("Machine Translated Chapter", H1),
+        Paragraph("Body paragraph one explains why the headings lost their size "
+                  "when the translation tool refilled the original text boxes.", BODY),
+        Paragraph("Deadlock", mt_head),
+        Paragraph("A deadlock is a situation where all concurrent processes are "
+                  "waiting on one another forever.", BODY),
+        Paragraph("Figure 1-1 Timing demonstration of a deadlock", mt_head),
+        Paragraph("The figure caption above is bold and spaced like a heading but "
+                  "starts with a caption prefix, so it stays in the paragraph flow.", BODY),
+        Paragraph("Livelock", mt_head),
+        Paragraph("Livelocks are programs that are actively performing concurrent "
+                  "operations without moving the program state forward.", BODY),
+        Paragraph("NOTE", mt_label),
+        Paragraph("This label is bold but glued to its text at normal leading, so "
+                  "it is a definition term, not a heading.", tight),
+        Paragraph("Determining Concurrency Safety", mt_head),
+        Paragraph("Closing body paragraph keeps the chapter complete.", BODY),
+    ]
+    doc.build(story)
+
+
 def build_junk():
     # 非内容图形夹具（2026-11-01 增）：嵌入图高度判据（16×16 圆点/24×16
     # 页码条/288×24 文字条带剔，40×40 真插图留——防过杀钉子）+ 中灰实心
@@ -534,6 +567,7 @@ if __name__ == "__main__":
     build_nobm()
     build_decor()
     build_foot()
+    build_mt()
     build_junk()
     build_overlay()
     multi = os.path.join(OUT, "multi")

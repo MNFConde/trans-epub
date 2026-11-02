@@ -925,6 +925,7 @@ mod tests {
                 w: 5.0,
                 size: 10.4,
                 mono: false,
+                bold: false,
                 link: None,
             }],
         };
@@ -977,6 +978,7 @@ mod tests {
             w: 12.0,
             size: 12.0,
             mono: false,
+            bold: false,
             link: None,
         };
         let (x0, y0, x1, y1) = char_box(100.0, &c);
@@ -1134,6 +1136,7 @@ mod tests {
                     w: 8.0,
                     size: 12.0,
                     mono: false,
+                    bold: false,
                     link: None,
                 })
                 .collect(),
@@ -1382,6 +1385,7 @@ mod tests {
                 w: 50.0,
                 size: 100.0,
                 mono: false,
+                bold: false,
                 link: None,
             }],
         };
@@ -1422,6 +1426,7 @@ mod tests {
                 w: 20.0,
                 size: 10.0,
                 mono: false,
+                bold: false,
                 link: None,
             }],
         };

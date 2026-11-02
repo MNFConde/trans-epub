@@ -139,6 +139,7 @@ mod tests {
             w,
             size: 10.0,
             mono: false,
+            bold: false,
             link: None,
         }
     }
@@ -150,6 +151,7 @@ mod tests {
             w,
             size: 10.0,
             mono: false,
+            bold: false,
             link: Some(link),
         }
     }

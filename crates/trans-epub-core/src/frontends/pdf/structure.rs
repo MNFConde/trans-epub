@@ -2,6 +2,8 @@
 //! 段落分组。阈值口径 10-contracts.md「pdf 前端」，全部钉死；
 //! 浮点比较一律 `total_cmp`，计数用 BTreeMap——同输入同输出。
 
+use trans_epub_contract::frontend::DiagSink;
+
 use super::restore::LineText;
 use super::{RawLine, RawPage};
 
@@ -11,6 +13,10 @@ const COL_GAP: f32 = 10.0;
 const HEAD_FACTOR: f32 = 1.08;
 /// 标题文本长度上限（字符数）。
 const HEAD_MAX_CHARS: usize = 120;
+/// 粗体层标题文本长度上限（字符数）——机翻书小节标题短，长粗体行多为强调段。
+const BOLD_HEAD_MAX_CHARS: usize = 60;
+/// 题注前缀（后接可选空白 + 数字）——粗体题注不是标题。
+const CAPTION_PREFIXES: [&str; 5] = ["Figure", "Table", "Fig.", "图", "表"];
 /// 段落延续：与前行的盒间隙 ≤ 正文 × 0.6。
 const PARA_FACTOR: f32 = 0.6;
 
@@ -52,6 +58,30 @@ fn line_size(line: &RawLine) -> f32 {
 
 fn line_mono(line: &RawLine) -> bool {
     !line.chars.is_empty() && line.chars.iter().all(|c| c.mono)
+}
+
+/// 全粗体行：非空白字符全部粗体（且至少一个）。
+fn line_bold(line: &RawLine) -> bool {
+    let mut any = false;
+    for c in &line.chars {
+        if c.ch.is_whitespace() {
+            continue;
+        }
+        if !c.bold {
+            return false;
+        }
+        any = true;
+    }
+    any
+}
+
+/// 题注：图/表/Figure/Table/Fig. + 可选空白 + 数字开头。
+fn is_caption(text: &str) -> bool {
+    let t = text.trim_start();
+    CAPTION_PREFIXES.iter().any(|p| {
+        t.strip_prefix(p)
+            .is_some_and(|rest| rest.trim_start().starts_with(|c: char| c.is_ascii_digit()))
+    })
 }
 
 /// 页内切片：章节切分后的一页内容（行/图都是页字段的借用 +
@@ -183,7 +213,7 @@ pub(crate) enum Flow {
     },
 }
 
-/// 标题字号档：候选字号（0.1pt 桶）→ h 级别（1..=3）。
+/// 标题字号档：候选字号（0.1pt 桶）→ h 级别（1..=3）；粗体层级别 = 字号档数 + 1（封顶 3）。
 pub(crate) struct HeadLevels {
     levels: std::collections::BTreeMap<i32, u8>,
 }
@@ -217,6 +247,37 @@ impl HeadLevels {
     fn level_of(&self, size: f32) -> Option<u8> {
         self.levels.get(&((size * 10.0).round() as i32)).copied()
     }
+
+    /// 粗体层级别：排在全部字号档之下，封顶 h3。
+    fn bold_level(&self) -> u8 {
+        (self.levels.len() as u8 + 1).min(3)
+    }
+}
+
+/// 粗体层标题判定（10-contracts 结构重建「粗体层」）：字号档之外的粗体
+/// 独立短行——非等宽 ∧ 全粗体 ∧ ≤60 字符 ∧ 非题注前缀 ∧ 上行距 > 段落延续阈
+///（或前一行已在同级标题累加中）∧ 下行距 > 段落延续阈（或下一行亦粗体 /
+/// 无下一行 / 下一项为图）。`prev` = 本片阅读序上一文本行（图之后为 None）。
+fn bold_head_level(
+    line: &RawLine,
+    text: &str,
+    prev: Option<&RawLine>,
+    next: Option<&Item<'_>>,
+    head_active: bool,
+    stats: &DocStats,
+    heads: &HeadLevels,
+) -> Option<u8> {
+    if !line_bold(line) || line.chars.len() > BOLD_HEAD_MAX_CHARS || is_caption(text) {
+        return None;
+    }
+    let size = line_size(line);
+    let gap = PARA_FACTOR * stats.body_size;
+    let above_ok = head_active || prev.is_none_or(|p| (line.y - size) - p.y > gap);
+    let below_ok = match next {
+        None | Some(Item::Image(_)) => true,
+        Some(Item::Line(n)) => line_bold(n) || (n.y - line_size(n)) - line.y > gap,
+    };
+    (above_ok && below_ok).then_some(heads.bold_level())
 }
 
 /// 章 = 页序切片流（每片带其全局页号）。产出语义流；
@@ -225,19 +286,23 @@ pub(crate) fn flows_of_chapter<'a>(
     slices: &[(u32, PageSlice<'a>)],
     stats: &DocStats,
     heads: &HeadLevels,
+    diag: Option<&DiagSink>,
 ) -> Vec<Flow> {
     let mut flows: Vec<Flow> = Vec::new();
     let mut para = ParaAcc::default();
     let mut head: Option<HeadAcc> = None;
     let mut code: Vec<String> = Vec::new();
     for &(page_index, ref slice) in slices {
-        for item in order_slice(slice, stats) {
+        let items = order_slice(slice, stats);
+        // 粗体层行距判定用的阅读序上一文本行（图之后清空：图本身就是空档）
+        let mut prev_line: Option<&RawLine> = None;
+        for (idx, item) in items.iter().enumerate() {
             match item {
                 Item::Image(i) => {
                     flush_head(&mut flows, &mut head);
                     flush_para(&mut flows, &mut para);
                     flush_code(&mut flows, &mut code);
-                    let (index, rect) = slice.images[i];
+                    let (index, rect) = slice.images[*i];
                     let w = (rect.2 - rect.0).round().max(1.0) as u32;
                     let h = (rect.3 - rect.1).round().max(1.0) as u32;
                     flows.push(Flow::Image {
@@ -246,6 +311,7 @@ pub(crate) fn flows_of_chapter<'a>(
                         w,
                         h,
                     });
+                    prev_line = None;
                 }
                 Item::Line(line) => {
                     let text = super::restore::line_text(&line.chars);
@@ -254,10 +320,37 @@ pub(crate) fn flows_of_chapter<'a>(
                         flush_head(&mut flows, &mut head);
                         flush_para(&mut flows, &mut para);
                         code.push(text.text);
+                        prev_line = Some(*line);
                         continue;
                     }
                     flush_code(&mut flows, &mut code);
-                    if let Some(level) = heads.level_of(size) {
+                    let mut via_bold = false;
+                    let level = heads.level_of(size).or_else(|| {
+                        let head_active =
+                            head.as_ref().is_some_and(|h| h.level == heads.bold_level());
+                        let lv = bold_head_level(
+                            line,
+                            &text.text,
+                            prev_line,
+                            items.get(idx + 1),
+                            head_active,
+                            stats,
+                            heads,
+                        );
+                        via_bold = lv.is_some();
+                        lv
+                    });
+                    prev_line = Some(*line);
+                    if let Some(level) = level {
+                        if via_bold {
+                            if let Some(d) = diag {
+                                let head_text: String = text.text.chars().take(24).collect();
+                                d(&format!(
+                                    "pdf p{page_index} heading-bold h{level} y={:.0} \"{head_text}\"",
+                                    line.y
+                                ));
+                            }
+                        }
                         flush_para(&mut flows, &mut para);
                         match &mut head {
                             Some(h) if h.level == level => h.lines.push(text),
@@ -385,6 +478,7 @@ mod tests {
                     w: 5.0,
                     size,
                     mono: false,
+                    bold: false,
                     link: None,
                 };
                 x += 5.0;
@@ -418,7 +512,7 @@ mod tests {
             },
         )];
 
-        let flows = flows_of_chapter(&slices, &stats, &heads);
+        let flows = flows_of_chapter(&slices, &stats, &heads, None);
         let heading = flows.iter().find_map(|f| match f {
             Flow::Heading { level, text, .. } => Some((*level, text.text.clone())),
             _ => None,
@@ -427,5 +521,147 @@ mod tests {
             heading.unwrap_or_else(|| panic!("应产出合并后的标题，实际 {} 个 flow", flows.len()));
         assert_eq!(heading.0, 1, "20pt 唯一候选字号 → h1");
         assert_eq!(heading.1, "Multi line title", "同级标题行以空格合并");
+    }
+
+    fn bold_line(y: f32, size: f32, text: &str) -> RawLine {
+        let mut l = line(y, size, text);
+        for c in &mut l.chars {
+            c.bold = true;
+        }
+        l
+    }
+
+    /// 单页单片：返回 (标题 (级别, 文本) 列表, 段落文本列表)。
+    fn headings_and_paras(lines: Vec<RawLine>) -> (Vec<(u8, String)>, Vec<String>) {
+        let pages = vec![RawPage {
+            width: 500.0,
+            height: 800.0,
+            lines,
+            images: vec![],
+            links: vec![],
+        }];
+        let stats = doc_stats(&pages);
+        let heads = HeadLevels::collect(&pages, &stats);
+        let slices = vec![(
+            0u32,
+            PageSlice {
+                lines: pages[0].lines.iter().collect(),
+                images: vec![],
+            },
+        )];
+        let flows = flows_of_chapter(&slices, &stats, &heads, None);
+        let mut hs = Vec::new();
+        let mut ps = Vec::new();
+        for f in flows {
+            match f {
+                Flow::Heading { level, text, .. } => hs.push((level, text.text)),
+                Flow::Para(t) => ps.push(t.text),
+                _ => {}
+            }
+        }
+        (hs, ps)
+    }
+
+    // 粗体层（10-contracts 结构重建「粗体层」）：正文 10.5pt 加权众数，
+    // 20pt 章题是唯一字号档 → 粗体同号独立短行 = 字号档数 1 + 1 = h2
+    fn body(y: f32) -> RawLine {
+        line(y, 10.5, "Body text line keeps the paragraph flowing on.")
+    }
+
+    #[test]
+    fn bold_same_size_standalone_line_is_heading_below_size_tiers() {
+        // 上行距 (210-10.5)-175 = 24.5 > 6.3、下行距 (240-10.5)-210 = 19.5 > 6.3
+        let (hs, _) = headings_and_paras(vec![
+            line(100.0, 20.0, "Chapter"),
+            body(160.0),
+            body(175.0),
+            bold_line(210.0, 10.5, "Deadlock"),
+            body(240.0),
+            body(255.0),
+        ]);
+        assert_eq!(
+            hs,
+            vec![(1, "Chapter".into()), (2, "Deadlock".into())],
+            "{hs:?}"
+        );
+    }
+
+    #[test]
+    fn bold_line_glued_to_following_text_is_not_heading() {
+        // NOTE 标签/定义项：下方 (225-10.5)-210 = 4.5 ≤ 6.3 紧贴正文 → 段落
+        let (hs, ps) = headings_and_paras(vec![
+            line(100.0, 20.0, "Chapter"),
+            body(175.0),
+            bold_line(210.0, 10.5, "NOTE"),
+            body(225.0),
+        ]);
+        assert_eq!(hs.len(), 1, "只有章题是标题: {hs:?}");
+        assert!(ps.iter().any(|p| p.starts_with("NOTE")), "{ps:?}");
+    }
+
+    #[test]
+    fn bold_caption_prefix_is_not_heading() {
+        for cap in [
+            "图 1-1 时序问题导致死锁",
+            "Figure 4.1: Loading",
+            "Table 2 Rows",
+        ] {
+            let (hs, _) = headings_and_paras(vec![
+                line(100.0, 20.0, "Chapter"),
+                body(175.0),
+                bold_line(210.0, 10.5, cap),
+                body(240.0),
+            ]);
+            assert_eq!(hs.len(), 1, "粗体题注不是标题: {cap} → {hs:?}");
+        }
+    }
+
+    #[test]
+    fn bold_mono_line_stays_code() {
+        let mut code = bold_line(210.0, 10.5, "return true");
+        for c in &mut code.chars {
+            c.mono = true;
+        }
+        let (hs, _) = headings_and_paras(vec![
+            line(100.0, 20.0, "Chapter"),
+            body(175.0),
+            code,
+            body(240.0),
+        ]);
+        assert_eq!(hs.len(), 1, "等宽粗体是代码: {hs:?}");
+    }
+
+    #[test]
+    fn consecutive_bold_lines_merge_into_one_heading() {
+        // 两行粗体标题正常行距相连：首行下行距不足靠"下一行亦粗体"放行，
+        // 次行上行距不足靠"前一行已在粗体标题"放行 → 合并为一个 h2
+        let (hs, _) = headings_and_paras(vec![
+            line(100.0, 20.0, "Chapter"),
+            body(175.0),
+            bold_line(210.0, 10.5, "Determining"),
+            bold_line(225.0, 10.5, "Concurrency Safety"),
+            body(255.0),
+        ]);
+        assert_eq!(
+            hs,
+            vec![
+                (1, "Chapter".into()),
+                (2, "Determining Concurrency Safety".into())
+            ],
+            "{hs:?}"
+        );
+    }
+
+    #[test]
+    fn bold_level_caps_at_h3_under_three_size_tiers() {
+        let (hs, _) = headings_and_paras(vec![
+            line(100.0, 20.0, "Chapter"),
+            line(140.0, 14.0, "Section"),
+            line(170.0, 11.5, "Subsection"),
+            body(200.0),
+            bold_line(230.0, 10.5, "Bold head"),
+            body(260.0),
+        ]);
+        assert_eq!(hs.last().map(|h| h.0), Some(3), "三档之下封顶 h3: {hs:?}");
     }
 }

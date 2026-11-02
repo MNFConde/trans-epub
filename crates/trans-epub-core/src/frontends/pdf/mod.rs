@@ -32,6 +32,9 @@ pub(crate) struct RawChar {
     pub size: f32,
     /// 等宽字体（剥子集前缀后按名判定）。
     pub mono: bool,
+    /// 粗体（`Font::is_bold` ∨ 字体名含 bold/heavy/black）——标题层信号，
+    /// 机翻重排书标题字号与正文拉平后仅存的层级线索。
+    pub bold: bool,
     /// 链接（全局编号，展平后指向 all_links）。
     pub link: Option<u32>,
 }
@@ -194,6 +197,7 @@ impl Frontend for PdfFrontend {
                 &all_links,
                 &mut head_pos,
                 &mut degraded,
+                env.diag.as_ref(),
             );
             emitted.push((ranges[ci].title.clone(), html));
         }
@@ -507,8 +511,9 @@ fn chapter_html(
     all_links: &[PageLink],
     head_pos: &mut Vec<HeadPos>,
     degraded: &mut usize,
+    diag: Option<&DiagSink>,
 ) -> String {
-    let flows = structure::flows_of_chapter(slices, stats, heads);
+    let flows = structure::flows_of_chapter(slices, stats, heads, diag);
     let mut anchorizer = Anchorizer::new();
     // 标题 slug（同章去重），下标即"第 N 个标题"——GoTo 才有锚点可指
     let mut slugs: Vec<String> = Vec::new();
@@ -971,6 +976,7 @@ mod tests {
                         w: 5.0,
                         size: 10.0,
                         mono: false,
+                        bold: false,
                         link: None,
                     })
                     .collect(),
@@ -1008,6 +1014,7 @@ mod tests {
                         w: 5.0,
                         size: 10.0,
                         mono: false,
+                        bold: false,
                         link: None,
                     })
                     .collect(),
@@ -1062,6 +1069,7 @@ mod tests {
                     w: 5.0,
                     size: 10.0,
                     mono: false,
+                    bold: false,
                     link: None,
                 })
                 .collect(),
@@ -1111,6 +1119,7 @@ mod tests {
                     w: 8.0,
                     size: 10.0,
                     mono: false,
+                    bold: false,
                     link: None,
                 })
                 .collect(),

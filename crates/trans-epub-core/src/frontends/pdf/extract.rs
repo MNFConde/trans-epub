@@ -12,6 +12,9 @@ const SUBSET_PREFIX_LEN: usize = 7;
 /// 等宽字体名标记（剥子集前缀 + 小写后包含判定）。
 const MONO_MARKS: [&str; 6] = ["mono", "courier", "consol", "cascadia", "menlo", "fixed"];
 
+/// 粗体字体名标记（同判定法；semibold 含 bold 子串天然命中）。
+const BOLD_MARKS: [&str; 3] = ["bold", "heavy", "black"];
+
 /// 提取产物：(页面, 失败页号, 乱码剔除计数, diag 行)。
 pub(crate) type Extracted = (Vec<RawPage>, Vec<u32>, u32, Vec<String>);
 
@@ -167,9 +170,13 @@ fn collect_chars(tl: &mupdf::text_page::TextLine<'_>, links: &[PageLink]) -> (Ve
                     && origin.y <= l.rect.3 + 1.0
             })
             .map(|i| i as u32);
-        let (size, mono) = match c.font() {
-            Some(f) => (c.size(), is_mono(f.name())),
-            None => (c.size(), false),
+        let (size, mono, bold) = match c.font() {
+            Some(f) => (
+                c.size(),
+                is_mono(f.name()),
+                is_bold(f.name()) || f.is_bold(),
+            ),
+            None => (c.size(), false, false),
         };
         out.push(RawChar {
             ch,
@@ -177,6 +184,7 @@ fn collect_chars(tl: &mupdf::text_page::TextLine<'_>, links: &[PageLink]) -> (Ve
             w,
             size,
             mono,
+            bold,
             link,
         });
     }
@@ -189,6 +197,16 @@ fn is_mono(font_name: &str) -> bool {
         .unwrap_or(font_name)
         .to_ascii_lowercase();
     MONO_MARKS.iter().any(|m| name.contains(m))
+}
+
+/// 粗体字体名标记（剥子集前缀 + 小写后包含判定）——兜底
+/// `Font::is_bold`（个别内嵌子集不带 style 标志时靠它）。
+fn is_bold(font_name: &str) -> bool {
+    let name = font_name
+        .get(SUBSET_PREFIX_LEN..)
+        .unwrap_or(font_name)
+        .to_ascii_lowercase();
+    BOLD_MARKS.iter().any(|m| name.contains(m))
 }
 
 fn collect_links(page: &mupdf::Page) -> Result<Vec<PageLink>, String> {

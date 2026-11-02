@@ -266,6 +266,38 @@ fn decor_regions_filtered_but_content_kept() {
 }
 
 #[test]
+fn machine_translated_bold_headings_detected_below_size_tiers() {
+    // 粗体层（10-contracts 结构重建「粗体层」）：mt 夹具小节标题与正文同号
+    //（10.5pt 粗体）——字号聚类只有 20pt 章题一档，粗体独立短行按上下行距
+    // 判 h2；粗体题注（Figure 前缀）与紧贴正文的 NOTE 标签不是标题
+    let output = convert_pdf("pdf/mt");
+    let ch1 = utf8("OEBPS/Text/ch00001.xhtml", &output);
+    for head in ["Deadlock", "Livelock", "Determining Concurrency Safety"] {
+        assert!(
+            ch1.contains(&format!(">{head}</h2>")),
+            "机翻拉平字号的小节标题应出 h2: {head}\n{ch1}"
+        );
+    }
+    assert!(
+        !ch1.contains("Figure 1-1 Timing demonstration of a deadlock</h"),
+        "粗体题注不是标题: {ch1}"
+    );
+    assert!(
+        !ch1.contains(">NOTE</h"),
+        "紧贴正文的粗体标签不是标题: {ch1}"
+    );
+    let plain = crate::support::plain_text(&ch1);
+    assert!(
+        plain.contains("Figure 1-1 Timing demonstration") && plain.contains("NOTE"),
+        "{plain}"
+    );
+    assert!(
+        plain.contains("Closing body paragraph keeps the chapter complete."),
+        "{plain}"
+    );
+}
+
+#[test]
 fn alternating_section_footers_stripped_by_position_series() {
     // 噪音剔除第三路（10-contracts「噪音剔除」位置系列）：foot 夹具 recto
     // 节名随页段变（各 2 页）、verso 章名 6/12 页、页码独立成行——文本两路
