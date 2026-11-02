@@ -13,5 +13,6 @@ pub mod mdbook_faults;
 pub mod pdf;
 pub mod reporter;
 pub mod scale;
+pub mod timings;
 pub mod web;
 pub mod web_dirty;

@@ -14,7 +14,7 @@ use trans_epub_contract::frontend::{DiagSink, Frontend, LoadEnv, Outline, Probe}
 use trans_epub_contract::ir::AssetData;
 use trans_epub_contract::progress::ProgressSink;
 use trans_epub_contract::source::{Fetcher, Source};
-use trans_epub_contract::writer::{BuildOutput, BuildReport, BuildStats, Writer};
+use trans_epub_contract::writer::{BuildOutput, BuildReport, BuildStats, PassTiming, Writer};
 
 use crate::dom::BookDom;
 use crate::frontends::md::MdFrontend;
@@ -140,6 +140,7 @@ impl Converter {
 
         let mut dom = BookDom::from_book(book);
         let mut stats = BuildStats::default();
+        let mut pass_timings = Vec::new();
         // 容忍轨上报单点：pass 经 ctx.reporter 上报（实时镜像即刻发生），
         // pass 边界把批次并入权威 vec——顺序与 pass 执行序一致，两路不分叉
         let mut pass_warnings = Vec::new();
@@ -159,10 +160,14 @@ impl Converter {
             };
             let started = Instant::now();
             pass.run(&mut dom, &mut ctx)?;
+            let ms = started.elapsed().as_millis() as u64;
             if let Some(diag) = &self.diag {
-                let ms = started.elapsed().as_millis();
                 diag(&format!("pass {} {}ms", pass.name(), ms));
             }
+            pass_timings.push(PassTiming {
+                name: pass.name().to_string(),
+                ms,
+            });
             dom.warnings.append(&mut pass_warnings);
         }
 
@@ -187,6 +192,7 @@ impl Converter {
             report: BuildReport {
                 warnings: book.warnings,
                 stats,
+                pass_timings,
             },
         })
     }

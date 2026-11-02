@@ -776,6 +776,15 @@ pub fn render_report_text(report: &BuildReport) -> String {
             out.push_str(&format!("\n  {}", format_warning(w)));
         }
     }
+    if !report.pass_timings.is_empty() {
+        let timings = report
+            .pass_timings
+            .iter()
+            .map(|t| format!("{} {}ms", t.name, t.ms))
+            .collect::<Vec<_>>()
+            .join(", ");
+        out.push_str(&format!("\ntimings: {timings}"));
+    }
     out
 }
 

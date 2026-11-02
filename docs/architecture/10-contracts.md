@@ -240,10 +240,18 @@ pub struct BuildOutput {
 pub struct BuildReport {
     pub warnings: Vec<Warning>,
     pub stats: BuildStats,   // 章节数 / 资产嵌入数 / 资产缺失数 / 链接改写数 / 未解析链接数…
+    pub pass_timings: Vec<PassTiming>,  // per-pass 耗时（2026-11-03 增）
+}
+
+pub struct PassTiming {
+    pub name: String,  // pass 名，与执行序一致
+    pub ms: u64,       // 毫秒（as_millis 截断）
 }
 ```
 
 Writer 返回**字节而非文件路径**是刻意决定：core 不碰文件系统，产物处置权在壳层。
+
+**per-pass 耗时口径**（2026-11-03 增，性能量化地基第一层）：`pass_timings` 按执行序收集 pass 链每个 pass 的耗时（`Instant` 起止相减，毫秒截断）；**只覆盖 pass 链**——probe（前端探测）与 load（前端提取）不在内，write 阶段也不收（writer 组装非 pass）。诊断日志的 `pass <name> <ms>ms` 行与该字段同源同刻（converter 单点），互不绑定的是呈现渠道不是数据来源。`BuildReport` 序列化 `rename_all = "kebab-case"`，字段名落 `"pass-timings"`（warnings/stats 单词名不受影响）。
 
 ### EPUB 输出增强三件（2026-10-30 评估定稿；2026-10-31 契约定稿并实施）
 
