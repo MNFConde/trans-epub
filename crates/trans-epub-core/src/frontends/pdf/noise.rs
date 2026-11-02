@@ -2,7 +2,9 @@
 //! 口径 10-contracts.md「pdf 前端」：±8% 页高外沿带内、规范化文本跨页
 //! 出现 ≥ max(3, 60% 页数) 判噪音；总页数 < 3 不启用。
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+
+use trans_epub_contract::frontend::DiagSink;
 
 use super::{RawLine, RawPage};
 
@@ -47,7 +49,13 @@ fn in_band(line: &RawLine, page: &RawPage) -> bool {
 /// `chapter_starts` = 顶层书签章起点页（升序去重）：全书口径之外**追加**
 /// 章界桶口径（桶内阈值 max(3, 60% 桶页数)）——章级页眉全书占比低，只有
 /// 桶内证据能抓到；空桶界 = 全书一桶，行为与旧口径一致。
-pub(crate) fn strip(pages: &mut [RawPage], chapter_starts: &[u32]) -> usize {
+/// 每剔一行推一条 diag（`pdf p<N> noise-strip "<pattern>" y=<y> via <route>`），
+/// warning 仍由调用方汇总一条。
+pub(crate) fn strip(
+    pages: &mut [RawPage],
+    chapter_starts: &[u32],
+    diag: Option<&DiagSink>,
+) -> usize {
     if pages.len() < 3 {
         return 0;
     }
@@ -78,26 +86,45 @@ pub(crate) fn strip(pages: &mut [RawPage], chapter_starts: &[u32]) -> usize {
             }
         }
     }
-    let mut noise: BTreeSet<String> = global_counts
+    // 模式 → 命中路由（diag 用）；全书证据优先记名，桶证据补位
+    let mut noise: BTreeMap<String, String> = global_counts
         .iter()
         .filter(|(_, n)| **n >= global_threshold)
-        .map(|(p, _)| p.clone())
+        .map(|(p, n)| (p.clone(), format!("global {n}/{global_threshold}")))
         .collect();
     for ((b, p), n) in &bucket_counts {
-        if *n >= bucket_threshold(bucket_len[*b]) {
-            noise.insert(p.clone());
+        let thr = bucket_threshold(bucket_len[*b]);
+        if *n >= thr {
+            noise
+                .entry(p.clone())
+                .or_insert_with(|| format!("bucket {n}/{thr}"));
         }
     }
     if noise.is_empty() {
         return 0;
     }
     let mut stripped = 0;
-    for page in pages.iter_mut() {
+    for (pi, page) in pages.iter_mut().enumerate() {
         let (top, bottom) = (TOP_BAND * page.height, BOTTOM_BAND * page.height);
         let before = page.lines.len();
         page.lines.retain(|line| {
             let in_band = line.y < top || line.y > bottom;
-            !in_band || !noise.contains(&normalize(&super::restore::line_text(&line.chars).text))
+            if !in_band {
+                return true;
+            }
+            let pattern = normalize(&super::restore::line_text(&line.chars).text);
+            match noise.get(&pattern) {
+                Some(route) => {
+                    if let Some(d) = diag {
+                        d(&format!(
+                            "pdf p{pi} noise-strip \"{pattern}\" y={:.0} via {route}",
+                            line.y
+                        ));
+                    }
+                    false
+                }
+                None => true,
+            }
         });
         stripped += before - page.lines.len();
     }
@@ -148,7 +175,7 @@ mod tests {
             page(842.0, vec![line(40.0, "Header")]),
             page(842.0, vec![line(40.0, "Header")]),
         ];
-        assert_eq!(strip(&mut two, &[]), 0);
+        assert_eq!(strip(&mut two, &[], None), 0);
         assert_eq!(two[0].lines.len(), 1);
     }
 
@@ -170,7 +197,7 @@ mod tests {
         for p in pages.iter_mut() {
             p.lines.push(line(400.0, "Body text stays"));
         }
-        let stripped = strip(&mut pages, &[]);
+        let stripped = strip(&mut pages, &[], None);
         assert_eq!(stripped, 10); // 5×(页眉+页码)
         for p in &pages {
             assert_eq!(p.lines.len(), 1);
@@ -194,7 +221,7 @@ mod tests {
                 page(842.0, lines)
             })
             .collect::<Vec<_>>();
-        strip(&mut pages, &[]);
+        strip(&mut pages, &[], None);
         let mut rare = 0;
         for p in &pages {
             for l in &p.lines {
@@ -221,7 +248,7 @@ mod tests {
                 page(842.0, lines)
             })
             .collect::<Vec<_>>();
-        let stripped = strip(&mut pages, &[5]);
+        let stripped = strip(&mut pages, &[5], None);
         assert_eq!(stripped, 3, "起点页所在新桶 3/5 页恰达阈值: {stripped}");
         for p in pages.iter() {
             let texts: Vec<String> = p
@@ -255,7 +282,7 @@ mod tests {
                 )
             })
             .collect::<Vec<_>>();
-        let stripped = strip(&mut pages, &[3]);
+        let stripped = strip(&mut pages, &[3], None);
         assert_eq!(stripped, 12, "两章页眉 6 条 + 页码 6 条: {stripped}");
         for p in &pages {
             let texts: Vec<String> = p
@@ -272,7 +299,7 @@ mod tests {
         let mut pages = (0..5)
             .map(|_| page(842.0, vec![line(400.0, "Repeated body")]))
             .collect::<Vec<_>>();
-        assert_eq!(strip(&mut pages, &[]), 0);
+        assert_eq!(strip(&mut pages, &[], None), 0);
         assert_eq!(pages[0].lines.len(), 1);
     }
 }

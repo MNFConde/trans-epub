@@ -234,7 +234,7 @@ fn ring_stats(grid: &Grid, bbox: (usize, usize, usize, usize)) -> (f32, f32) {
 }
 
 /// 内部深墨结构计数（纯函数，实心浅底判据守卫）：深墨格（[`Grid::dark`]
-/// > 0）在 bbox 内的 4 连通分量中，**过半格子贴 bbox 外环**者视为壳自
+/// 非零）在 bbox 内的 4 连通分量中，**过半格子贴 bbox 外环**者视为壳自
 /// 描边不计（SA 圆圈离边 4pt 也会落进外环 8pt 格带——按占比不按贴否），
 /// 余下两维 ≥ [`MIN_SIDE`] 的计为独立结构。SA 卡底圆圈 → ≥1；空壳
 /// （只有描边）/路径文字底框（字形 <12pt）→ 0。
@@ -392,7 +392,14 @@ fn diff_grid(page: &RawPage, pixmap: &mupdf::Pixmap) -> Grid {
         }
     }
     let band = hist.iter().map(dominant_band).collect();
-    Grid { w, h, cells, band, ink, dark }
+    Grid {
+        w,
+        h,
+        cells,
+        band,
+        ink,
+        dark,
+    }
 }
 
 /// 主导亮度带：painted 像素众数带，并列取较低带（确定性）；无 painted → 8。
@@ -494,7 +501,12 @@ fn components(grid: &Grid) -> Vec<CompGeom> {
         } else {
             0.0
         };
-        out.push(((minx, miny, maxx + 1, maxy + 1), light_frac, painted_frac, dark_frac));
+        out.push((
+            (minx, miny, maxx + 1, maxy + 1),
+            light_frac,
+            painted_frac,
+            dark_frac,
+        ));
     }
     out
 }
@@ -620,10 +632,7 @@ fn decor_reason(r: &Region, repeats: u32, threshold: u32) -> Option<&'static str
     if r.painted_frac >= SOLID_FRAC && r.char_cov >= TEXT_COV {
         return Some("solid-text");
     }
-    if r.painted_frac >= SOLID_FRAC
-        && r.light_frac >= SHELL_LIGHT
-        && r.inner_ink_structs == 0
-    {
+    if r.painted_frac >= SOLID_FRAC && r.light_frac >= SHELL_LIGHT && r.inner_ink_structs == 0 {
         return Some("solid-light");
     }
     if r.ring_ratio >= RING_RATIO && r.interior_frac <= INTERIOR_FRAC {
@@ -639,9 +648,7 @@ fn decor_reason(r: &Region, repeats: u32, threshold: u32) -> Option<&'static str
 /// ≥0.9 在 A 内）→ 丢 painted 稀者——水印/泄漏桥接的 C 形组件 painted
 /// 稀、真图框密，密者留（Go 图1-1 同图两份的根因）；稀密并列丢面积
 /// 小者（确定性）。返回（按页保留, diag 丢件行）。
-pub(crate) fn dedup_regions(
-    page_regions: Vec<Vec<Region>>,
-) -> (Vec<Vec<Region>>, Vec<String>) {
+pub(crate) fn dedup_regions(page_regions: Vec<Vec<Region>>) -> (Vec<Vec<Region>>, Vec<String>) {
     const CONTAIN: f32 = 0.9;
     let mut diag = Vec::new();
     let mut out = Vec::with_capacity(page_regions.len());
@@ -1078,7 +1085,11 @@ mod tests {
                 }
             }
         }
-        assert_eq!(interior_ink_structs(&g, (0, 0, 30, 20)), 0, "63cf8fb98d3473af4e0d8ba1");
+        assert_eq!(
+            interior_ink_structs(&g, (0, 0, 30, 20)),
+            0,
+            "63cf8fb98d3473af4e0d8ba1"
+        );
         let mut g2 = grid(30, 20, &[]);
         for cy in 8..11 {
             for cx in 10..13 {
@@ -1095,6 +1106,7 @@ mod tests {
         assert_eq!(interior_ink_structs(&g3, (0, 0, 30, 20)), 0);
     }
 
+    #[test]
     fn filter_decor_drops_border_shell_but_keeps_grid_table() {
         // ⑤边框环：ring_ratio ≥0.7 且 interior ≤0.25 → 剔（框内文字已
         // 提取进正文，整壳不截图）；满格表两条件均不命中

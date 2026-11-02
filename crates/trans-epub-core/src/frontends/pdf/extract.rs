@@ -12,9 +12,10 @@ const SUBSET_PREFIX_LEN: usize = 7;
 /// 等宽字体名标记（剥子集前缀 + 小写后包含判定）。
 const MONO_MARKS: [&str; 6] = ["mono", "courier", "consol", "cascadia", "menlo", "fixed"];
 
-pub(crate) fn pages(
-    doc: &mupdf::Document,
-) -> Result<(Vec<RawPage>, Vec<u32>, u32, Vec<String>), BuildError> {
+/// 提取产物：(页面, 失败页号, 乱码剔除计数, diag 行)。
+pub(crate) type Extracted = (Vec<RawPage>, Vec<u32>, u32, Vec<String>);
+
+pub(crate) fn pages(doc: &mupdf::Document) -> Result<Extracted, BuildError> {
     let count = doc
         .page_count()
         .map_err(|e| BuildError::Source(format!("pdf page count failed: {e}")))?;
@@ -65,10 +66,7 @@ fn near_uniform_light(samples: &[u8], n: usize, total: usize) -> bool {
     (light as f32) / (total as f32) >= LIGHT_RATIO
 }
 
-fn page_of(
-    doc: &mupdf::Document,
-    index: i32,
-) -> Result<(RawPage, u32, Vec<String>), String> {
+fn page_of(doc: &mupdf::Document, index: i32) -> Result<(RawPage, u32, Vec<String>), String> {
     let page = doc
         .load_page(index)
         .map_err(|e| format!("load page {index}: {e}"))?;
@@ -109,7 +107,7 @@ fn page_of(
                         // 矩形不进掩膜——卡上矢量发丝线内容正常成区域截图
                         let (w, h, n) = (pm.width(), pm.height(), pm.n() as usize);
                         let samples = pm.samples();
-                        let total = (w.max(0) as usize) * (h.max(0) as usize);
+                        let total = (w as usize) * (h as usize);
                         if total > 0 && near_uniform_light(samples, n, total) {
                             suppressed.push(format!(
                                 "pdf p{index} img-suppress ({:.0},{:.0},{:.0},{:.0}) 近全浅色装饰底图不提资产",

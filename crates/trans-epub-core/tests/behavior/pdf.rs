@@ -319,6 +319,9 @@ fn overlay_shell_flows_card_single_figure_table_rows_excluded() {
     assert_eq!(figs, 2, "卡+表各一个 figure: {ch1}");
     // ③题注在正文、表行文字不双份
     assert!(plain.contains("Table 9.9"), "题注留在正文: {plain}");
-    assert!(!plain.contains("zk-run"), "表行文字剔除（图文双份钉）: {plain}");
+    assert!(
+        !plain.contains("zk-run"),
+        "表行文字剔除（图文双份钉）: {plain}"
+    );
     assert!(!plain.contains("yk-done"), "表行文字剔除: {plain}");
 }

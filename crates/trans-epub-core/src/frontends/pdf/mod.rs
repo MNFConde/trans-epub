@@ -143,7 +143,14 @@ impl Frontend for PdfFrontend {
         // 噪音剔除（章界桶口径）→ 扫描版拒绝 → 乱码计数告警（乱码字形在
         // 提取层已剔除；判定顺序即口径：扫描版判定必须在噪音剔除之后）
         let chapter_starts = chapter_start_pages(&doc, &pages);
-        sanitize_pages(&mut pages, &key, garbled, &chapter_starts, &mut rep)?;
+        sanitize_pages(
+            &mut pages,
+            &key,
+            garbled,
+            &chapter_starts,
+            &mut rep,
+            env.diag.as_ref(),
+        )?;
 
         let stats = structure::doc_stats(&pages);
         let heads = structure::HeadLevels::collect(&pages, &stats);
@@ -271,8 +278,9 @@ fn sanitize_pages(
     garbled: u32,
     chapter_starts: &[u32],
     rep: &mut reporter::Reporter<'_>,
+    diag: Option<&DiagSink>,
 ) -> Result<(), BuildError> {
-    let stripped = noise::strip(pages, chapter_starts);
+    let stripped = noise::strip(pages, chapter_starts, diag);
     if stripped > 0 {
         rep.report(Warning::new(
             WarningCode::PdfNoiseStripped,
@@ -645,13 +653,29 @@ fn assign_slices<'a>(
         const EPS: f32 = 0.5;
         for &(y, ch) in &bounds {
             if let Some(c) = prev_ch {
-                push_slice(&mut out[c], pi, page, prev_y, y - EPS, &region_rects[pi], diag);
+                push_slice(
+                    &mut out[c],
+                    pi,
+                    page,
+                    prev_y,
+                    y - EPS,
+                    &region_rects[pi],
+                    diag,
+                );
             }
             prev_y = y - EPS;
             prev_ch = Some(ch);
         }
         if let Some(c) = prev_ch {
-            push_slice(&mut out[c], pi, page, prev_y, f32::INFINITY, &region_rects[pi], diag);
+            push_slice(
+                &mut out[c],
+                pi,
+                page,
+                prev_y,
+                f32::INFINITY,
+                &region_rects[pi],
+                diag,
+            );
         }
     }
     out
@@ -957,7 +981,7 @@ mod tests {
         let mut warnings = Vec::new();
         {
             let mut rep = reporter::Reporter::new(&mut warnings, &NoProgress);
-            sanitize_pages(&mut pages, &key, 7, &[], &mut rep).expect("容忍轨不中止");
+            sanitize_pages(&mut pages, &key, 7, &[], &mut rep, None).expect("容忍轨不中止");
         }
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert_eq!(warnings[0].code, WarningCode::PdfGarbledText);
@@ -994,7 +1018,7 @@ mod tests {
         let mut warnings = Vec::new();
         {
             let mut rep = reporter::Reporter::new(&mut warnings, &NoProgress);
-            sanitize_pages(&mut pages, &key, 0, &[], &mut rep).expect("干净书零告警");
+            sanitize_pages(&mut pages, &key, 0, &[], &mut rep, None).expect("干净书零告警");
         }
         assert!(warnings.is_empty(), "{warnings:?}");
     }
@@ -1121,7 +1145,11 @@ mod tests {
             .flat_map(|(_, s)| s.lines.iter())
             .map(|l| restore::line_text(&l.chars).text)
             .collect();
-        assert_eq!(texts, ["para", "half"], "区域覆盖行剔除、部分交叠保留: {texts:?}");
+        assert_eq!(
+            texts,
+            ["para", "half"],
+            "区域覆盖行剔除、部分交叠保留: {texts:?}"
+        );
     }
 
     #[test]
