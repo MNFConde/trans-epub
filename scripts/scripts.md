@@ -16,6 +16,14 @@
 | [check-frontmatter.py](check-frontmatter.py) | docs/ frontmatter 必填 4 项（type/status/summary/updated）与 status 枚举校验 | `python scripts/check-frontmatter.py`（文档门禁） |
 | [check-markers.py](check-markers.py) | 方案状态标记校验：行内简记=链接形、块记=小标题+callout 结构 | `python scripts/check-markers.py`（文档门禁） |
 | [check-commit-msg.py](check-commit-msg.py) | 提交信息 Conventional Commits 格式校验 | `.githooks/commit-msg` 钩子调用（手动：`python scripts/check-commit-msg.py <msgfile>`） |
+| [wsl-sync.sh](wsl-sync.sh) | Windows 仓库树 → WSL 副本同步（Defender 误报时代全部构建/测试走 `/root/trans-epub` 副本，cairn/wsl-environment.md 教训 15/18；副本无 .git） | `MSYS_NO_PATHCONV=1 wsl.exe -d Ubuntu-24.04 bash /mnt/d/<仓库>/scripts/wsl-sync.sh`（`TRANS_EPUB_WSL_DST` 覆盖副本路径） |
+| [wsl-gate.sh](wsl-gate.sh) | WSL 全门禁：同步 → fmt --check → clippy -D warnings → 全量测试 + 通过总数（GATE-GREEN/RED）；WSL 工具链 = CI stable 口径，fmt 先在 Windows `cargo fmt --all` 对齐 | 同上调用形式 `scripts/wsl-gate.sh`（约 1 分钟；代码门禁的本机标准路径） |
+| [wsl-test.sh](wsl-test.sh) | WSL 定向测试：同步后跑 core 指定测试（默认 `-p trans-epub-core`，自带 `-p` 则覆盖） | `scripts/wsl-test.sh --lib -- noise::tests` / `scripts/wsl-test.sh -- behavior::pdf` |
+| [wsl-convert-real.sh](wsl-convert-real.sh) | 真书复转带 diag：release 构建 CLI，把 `tmp/forensics-src/<书>.pdf`（untracked ASCII 名拷贝）转到 `tmp/pdf-test/<时间戳>/`（.epub + .diag.log） | `scripts/wsl-convert-real.sh <时间戳目录名> [ostep go sa]`；对账口径 60-cli 职责 8 + cairn「diag 工单速查」 |
+| [wsl-diag-fixture.sh](wsl-diag-fixture.sh) | 夹具 diag 复核：带 diag 转一本 fixture 并 grep diag 行——证明夹具**真触发了**目标判据路径（行为测试绿 ≠ 路径被触发） | `scripts/wsl-diag-fixture.sh pdf/overlay "p3 (core|text-keep)"` |
+| [wsl-mutator.sh](wsl-mutator.sh) | mutator 全量重跑（`-s crates`）+ 聚合（按 `:killed N` 数字摘要求和；关键字逐条计数会重复 2 倍）；约 1.5h，用受管后台任务 | `scripts/wsl-mutator.sh`；`--no-run` 只聚合上次结果 |
+| [mutator-survivors.sh](mutator-survivors.sh) | mutator 幸存者按函数聚类（变异形态 old→new），定性边界精度 vs 真覆盖空档；单点以手工注入为准 | `scripts/mutator-survivors.sh [edn 相对 trans_epub_core 路径...]`（默认 pdf 域五件） |
+| [pdf-stext-lines.sh](pdf-stext-lines.sh) | PDF 页行几何取证（WSL mutool）：逐 stext 行 bbox/字体/字号/文本——标题上下行距、页脚是否劈成多对象、粗体信号 | `MSYS_NO_PATHCONV=1 wsl.exe -d Ubuntu-24.04 env PDF=/mnt/d/<仓库>/tmp/forensics-src/go.pdf bash /mnt/d/<仓库>/scripts/pdf-stext-lines.sh 18 21`（1 基页号） |
 
 > 检查脚本四件复制自 vibe-project-init `assets/scripts/`（纯标准库、零环境依赖）；钩子薄壳含 python 三级探测（python3→python→`py -3`），全不可用则告警放行。
 

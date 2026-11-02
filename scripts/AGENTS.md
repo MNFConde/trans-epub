@@ -38,3 +38,10 @@
 - 对策：手动跑检查脚本前用 `python -c "import sys"` 探真伪，失败换 `py -3`；钩子薄壳已内置三级探测，全不可用则告警放行、不卡提交。
 - 校验：探测命令退出码 0。
 - 详情：`cairn/LOG.md` 2026-10-25（vibe 检查脚本收编轮实证）。
+- 2026-11-02 补：本机 python 只在 uv 管理下（Scoop），三级探测全空、钩子整个会话静默放行——第四级 `uv run --no-project python` 已加；看到"跳过格式校验"就是门失效。
+
+### 6. WSL 工作流脚本（wsl-*.sh / mutator-*.sh / pdf-stext-lines.sh）
+- 坑：Defender 误报时代构建/测试/mutator 全走 WSL 副本，同一套 sync/gate/convert 逻辑曾散落 tmp/ 十几个脚本，跨会话重写。
+- 对策：固化为本目录 `wsl-sync/wsl-gate/wsl-test/wsl-convert-real/wsl-diag-fixture/wsl-mutator/mutator-survivors/pdf-stext-lines`，一律 `MSYS_NO_PATHCONV=1 wsl.exe -d Ubuntu-24.04 bash /mnt/d/<仓库>/scripts/<x>.sh` 调用（内联 `bash -c` 传中文/引号必坏，教训 18）；脚本以自身位置推导仓库根，副本路径 `TRANS_EPUB_WSL_DST`。
+- 校验：`wsl-gate.sh` 末行 GATE-GREEN + TOTAL-PASSED。
+- 详情：`cairn/wsl-environment.md` 教训 15/16/18/19。
