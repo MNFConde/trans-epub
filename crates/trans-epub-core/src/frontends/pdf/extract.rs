@@ -140,6 +140,7 @@ fn page_of(doc: &mupdf::Document, index: i32) -> Result<(RawPage, u32, Vec<Strin
             lines,
             images,
             links,
+            noise: Vec::new(),
         },
         garbled,
         suppressed,

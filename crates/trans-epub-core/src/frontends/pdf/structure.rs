@@ -15,6 +15,10 @@ const HEAD_FACTOR: f32 = 1.08;
 const HEAD_MAX_CHARS: usize = 120;
 /// 粗体层标题文本长度上限（字符数）——机翻书小节标题短，长粗体行多为强调段。
 const BOLD_HEAD_MAX_CHARS: usize = 60;
+/// 粗体层上行距倍数（× 段落延续阈）：标题上方是节间空档而非段间距。
+const BOLD_HEAD_GAP_FACTOR: f32 = 2.0;
+/// 粗体层标题链上限（行数）：两行标题合并，再长是目录/书名页的粗体行列。
+const BOLD_HEAD_MAX_LINES: usize = 2;
 /// 题注前缀（后接可选空白 + 数字）——粗体题注不是标题。
 const CAPTION_PREFIXES: [&str; 5] = ["Figure", "Table", "Fig.", "图", "表"];
 /// 段落延续：与前行的盒间隙 ≤ 正文 × 0.6。
@@ -216,6 +220,10 @@ pub(crate) enum Flow {
 /// 标题字号档：候选字号（0.1pt 桶）→ h 级别（1..=3）；粗体层级别 = 字号档数 + 1（封顶 3）。
 pub(crate) struct HeadLevels {
     levels: std::collections::BTreeMap<i32, u8>,
+    /// 全部候选档 (0.1pt 桶, 行数)，从大到小——diag 档位表用。
+    candidates: Vec<(i32, u32)>,
+    /// 每档首个样本文本（≤30 字符）——diag 档位表用。
+    samples: std::collections::BTreeMap<i32, String>,
 }
 
 impl HeadLevels {
@@ -224,6 +232,8 @@ impl HeadLevels {
     pub(crate) fn collect(pages: &[RawPage], stats: &DocStats) -> HeadLevels {
         let mut candidates: std::collections::BTreeMap<i32, u32> =
             std::collections::BTreeMap::new();
+        let mut samples: std::collections::BTreeMap<i32, String> =
+            std::collections::BTreeMap::new();
         for page in pages {
             for line in &page.lines {
                 if line_mono(line) {
@@ -231,17 +241,45 @@ impl HeadLevels {
                 }
                 let size = line_size(line);
                 if size >= stats.body_size * HEAD_FACTOR && line.chars.len() <= HEAD_MAX_CHARS {
-                    *candidates.entry((size * 10.0).round() as i32).or_insert(0) += 1;
+                    let bucket = (size * 10.0).round() as i32;
+                    *candidates.entry(bucket).or_insert(0) += 1;
+                    samples.entry(bucket).or_insert_with(|| {
+                        super::restore::line_text(&line.chars)
+                            .text
+                            .chars()
+                            .take(30)
+                            .collect()
+                    });
                 }
             }
         }
-        let mut sizes: Vec<i32> = candidates.into_keys().collect();
-        sizes.sort_unstable_by(|a, b| b.cmp(a));
+        let mut candidates: Vec<(i32, u32)> = candidates.into_iter().collect();
+        candidates.sort_unstable_by_key(|c| std::cmp::Reverse(c.0));
         let mut levels = std::collections::BTreeMap::new();
-        for (i, size) in sizes.into_iter().take(3).enumerate() {
-            levels.insert(size, i as u8 + 1);
+        for (i, (size, _)) in candidates.iter().take(3).enumerate() {
+            levels.insert(*size, i as u8 + 1);
         }
-        HeadLevels { levels }
+        HeadLevels {
+            levels,
+            candidates,
+            samples,
+        }
+    }
+
+    /// diag 档位表：`tiers 20.0→h1×12 "…" … 11.6→dropped×88 "…"`（dropped 档带样本）。
+    pub(crate) fn describe(&self) -> String {
+        let mut s = String::from("tiers");
+        for (size, n) in &self.candidates {
+            match self.levels.get(size) {
+                Some(l) => s.push_str(&format!(" {:.1}→h{l}×{n}", *size as f32 / 10.0)),
+                None => s.push_str(&format!(
+                    " {:.1}→dropped×{n} \"{}\"",
+                    *size as f32 / 10.0,
+                    self.samples.get(size).map_or("", String::as_str)
+                )),
+            }
+        }
+        s
     }
 
     fn level_of(&self, size: f32) -> Option<u8> {
@@ -255,29 +293,43 @@ impl HeadLevels {
 }
 
 /// 粗体层标题判定（10-contracts 结构重建「粗体层」）：字号档之外的粗体
-/// 独立短行——非等宽 ∧ 全粗体 ∧ ≤60 字符 ∧ 非题注前缀 ∧ 上行距 > 段落延续阈
-///（或前一行已在同级标题累加中）∧ 下行距 > 段落延续阈（或下一行亦粗体 /
-/// 无下一行 / 下一项为图）。`prev` = 本片阅读序上一文本行（图之后为 None）。
+/// 独立短行——非等宽 ∧ 全粗体 ∧ ≤60 字符 ∧ 非题注前缀 ∧ 非目录条目（行尾
+/// 页码/罗马数字）∧ 上行距 > 2×段落延续阈（或前一行是同链首行——链上限
+/// 2 行）。不看下行距：机翻重排把标题框紧贴甚至叠进下一段是常态（Go 实测
+/// 标题 bbox 底 404.2 > 下一行 bbox 顶 402.3），OSTEP 12pt 子标题同形。
+/// `prev` = 本片阅读序上一文本行（图之后为 None）。
 fn bold_head_level(
     line: &RawLine,
     text: &str,
     prev: Option<&RawLine>,
-    next: Option<&Item<'_>>,
-    head_active: bool,
+    chain_open: bool,
     stats: &DocStats,
     heads: &HeadLevels,
 ) -> Option<u8> {
-    if !line_bold(line) || line.chars.len() > BOLD_HEAD_MAX_CHARS || is_caption(text) {
+    if !line_bold(line)
+        || line.chars.len() > BOLD_HEAD_MAX_CHARS
+        || is_caption(text)
+        || ends_with_page_ref(text)
+    {
         return None;
     }
     let size = line_size(line);
-    let gap = PARA_FACTOR * stats.body_size;
-    let above_ok = head_active || prev.is_none_or(|p| (line.y - size) - p.y > gap);
-    let below_ok = match next {
-        None | Some(Item::Image(_)) => true,
-        Some(Item::Line(n)) => line_bold(n) || (n.y - line_size(n)) - line.y > gap,
-    };
-    (above_ok && below_ok).then_some(heads.bold_level())
+    let gap = BOLD_HEAD_GAP_FACTOR * PARA_FACTOR * stats.body_size;
+    let above_ok = chain_open || prev.is_none_or(|p| (line.y - size) - p.y > gap);
+    above_ok.then_some(heads.bold_level())
+}
+
+/// 目录条目签名：行尾是页码（纯数字）或罗马数字页码——粗体层不收
+///（SA 目录页整页粗体 12pt 曾被串成标题链）。
+fn ends_with_page_ref(text: &str) -> bool {
+    let last = text
+        .trim_end()
+        .rsplit(|c: char| c.is_whitespace() || c == '.' || c == '…')
+        .next()
+        .unwrap_or("");
+    !last.is_empty()
+        && (last.chars().all(|c| c.is_ascii_digit())
+            || last.chars().all(|c| "ivxlcdmIVXLCDM".contains(c)))
 }
 
 /// 章 = 页序切片流（每片带其全局页号）。产出语义流；
@@ -296,7 +348,7 @@ pub(crate) fn flows_of_chapter<'a>(
         let items = order_slice(slice, stats);
         // 粗体层行距判定用的阅读序上一文本行（图之后清空：图本身就是空档）
         let mut prev_line: Option<&RawLine> = None;
-        for (idx, item) in items.iter().enumerate() {
+        for item in &items {
             match item {
                 Item::Image(i) => {
                     flush_head(&mut flows, &mut head);
@@ -326,17 +378,12 @@ pub(crate) fn flows_of_chapter<'a>(
                     flush_code(&mut flows, &mut code);
                     let mut via_bold = false;
                     let level = heads.level_of(size).or_else(|| {
-                        let head_active =
-                            head.as_ref().is_some_and(|h| h.level == heads.bold_level());
-                        let lv = bold_head_level(
-                            line,
-                            &text.text,
-                            prev_line,
-                            items.get(idx + 1),
-                            head_active,
-                            stats,
-                            heads,
-                        );
+                        // 链未满的粗体标题可直接续行（两行标题），满了就得靠上行距另起
+                        let chain_open = head.as_ref().is_some_and(|h| {
+                            h.level == heads.bold_level() && h.lines.len() < BOLD_HEAD_MAX_LINES
+                        });
+                        let lv =
+                            bold_head_level(line, &text.text, prev_line, chain_open, stats, heads);
                         via_bold = lv.is_some();
                         lv
                     });
@@ -353,7 +400,13 @@ pub(crate) fn flows_of_chapter<'a>(
                         }
                         flush_para(&mut flows, &mut para);
                         match &mut head {
-                            Some(h) if h.level == level => h.lines.push(text),
+                            // 同级续行；粗体链满两行后另起新标题（目录页粗体列不串链）
+                            Some(h)
+                                if h.level == level
+                                    && !(via_bold && h.lines.len() >= BOLD_HEAD_MAX_LINES) =>
+                            {
+                                h.lines.push(text)
+                            }
                             Some(_) => {
                                 flush_head(&mut flows, &mut head);
                                 head = Some(HeadAcc {
@@ -500,6 +553,7 @@ mod tests {
             ],
             images: vec![],
             links: vec![],
+            noise: vec![],
         };
         let pages = vec![page];
         let stats = doc_stats(&pages);
@@ -539,6 +593,7 @@ mod tests {
             lines,
             images: vec![],
             links: vec![],
+            noise: vec![],
         }];
         let stats = doc_stats(&pages);
         let heads = HeadLevels::collect(&pages, &stats);
@@ -587,16 +642,52 @@ mod tests {
     }
 
     #[test]
-    fn bold_line_glued_to_following_text_is_not_heading() {
-        // NOTE 标签/定义项：下方 (225-10.5)-210 = 4.5 ≤ 6.3 紧贴正文 → 段落
+    fn bold_line_at_normal_leading_is_not_heading() {
+        // 定义项/强调行：上方 (205-10.5)-190 = 4.5 ≤ 12.6 是正常行距 → 段落
+        //（不看下行距：机翻把标题叠进下一段是常态，下行距不可用）
         let (hs, ps) = headings_and_paras(vec![
             line(100.0, 20.0, "Chapter"),
             body(175.0),
-            bold_line(210.0, 10.5, "NOTE"),
-            body(225.0),
+            body(190.0),
+            bold_line(205.0, 10.5, "NOTE"),
+            body(220.0),
         ]);
         assert_eq!(hs.len(), 1, "只有章题是标题: {hs:?}");
-        assert!(ps.iter().any(|p| p.starts_with("NOTE")), "{ps:?}");
+        assert!(ps.iter().any(|p| p.contains("NOTE")), "{ps:?}");
+    }
+
+    #[test]
+    fn bold_toc_entries_do_not_become_headings() {
+        // 目录页：粗体条目行尾是页码/罗马数字 → 不收；"Contents" 本身无页码、
+        // 上方空档够 → 仍是标题（允许：目录标题本就是标题）
+        let (hs, _) = headings_and_paras(vec![
+            line(100.0, 20.0, "Chapter"),
+            body(150.0),
+            bold_line(200.0, 10.5, "Contents"),
+            bold_line(215.0, 10.5, "Preface xi"),
+            bold_line(230.0, 10.5, "1: Introduction 1"),
+            bold_line(245.0, 10.5, "2: A Whirlwind Tour 33"),
+        ]);
+        assert_eq!(
+            hs,
+            vec![(1, "Chapter".into()), (2, "Contents".into())],
+            "{hs:?}"
+        );
+    }
+
+    #[test]
+    fn bold_chain_caps_at_two_lines() {
+        // 三行连续粗体：前两行成一个两行标题，第三行链已满、上方是正常行距 → 段落
+        let (hs, ps) = headings_and_paras(vec![
+            line(100.0, 20.0, "Chapter"),
+            body(175.0),
+            bold_line(210.0, 10.5, "Alpha"),
+            bold_line(225.0, 10.5, "Beta"),
+            bold_line(240.0, 10.5, "Gamma"),
+            body(270.0),
+        ]);
+        assert_eq!(hs.last(), Some(&(2, "Alpha Beta".to_string())), "{hs:?}");
+        assert!(ps.iter().any(|p| p.starts_with("Gamma")), "{ps:?}");
     }
 
     #[test]

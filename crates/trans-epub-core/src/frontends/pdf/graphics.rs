@@ -446,7 +446,9 @@ fn text_image_mask(page: &RawPage, pw: usize, ph: usize, sx: f32, sy: f32) -> Ve
             }
         }
     };
-    for line in &page.lines {
+    // 噪音剔除移入 page.noise 的行（页眉/页脚/运行页眉）仍参与掩膜——
+    // 剔而不露：墨迹若不掩，会与水印碎片合并成组件被截成图（Go +11 实证）
+    for line in page.lines.iter().chain(page.noise.iter()) {
         for c in &line.chars {
             mark_pt(&mut masked, char_box(line.y, c));
         }
@@ -1089,6 +1091,7 @@ mod tests {
             lines: vec![line],
             images,
             links: vec![],
+            noise: vec![],
         };
         let masked = text_image_mask(&page, 100, 200, 1.0, 1.0);
         // 上沿：100 - 0.88×10.4 = 90.848 → floor 90（变异 0.8 即失守）
@@ -1133,6 +1136,7 @@ mod tests {
             lines: vec![line],
             images: vec![],
             links: vec![],
+            noise: vec![],
         };
         let masked = text_image_mask(&page, 100, 200, 1.0, 1.0);
         assert!(masked[89 * 100 + 12], "字形上沿带（y=89）应已掩");
@@ -1290,6 +1294,7 @@ mod tests {
             lines: vec![line_at(95.0), line_at(213.0)],
             images: vec![],
             links: vec![],
+            noise: vec![],
         };
         let (r, yields) = snap_region((50.0, 90.0, 300.0, 205.0), &page);
         assert_eq!(yields, 2, "两行各让一次");
@@ -1308,6 +1313,7 @@ mod tests {
             lines: vec![line_at(100.0), line_at(30.0)],
             images: vec![],
             links: vec![],
+            noise: vec![],
         };
         let region = (50.0, 85.0, 300.0, 205.0);
         let (r, yields) = snap_region(region, &page);
@@ -1531,6 +1537,7 @@ mod tests {
             lines: vec![line],
             images: vec![],
             links: vec![],
+            noise: vec![],
         };
         let cov = char_coverage((0.0, 0.0, 100.0, 100.0), &page);
         assert!((cov - 0.44).abs() < 1e-6, "{cov}");
@@ -1550,6 +1557,7 @@ mod tests {
             lines: vec![],
             images: vec![],
             links: vec![],
+            noise: vec![],
         };
         assert_eq!(char_coverage((50.0, 50.0, 50.0, 60.0), &empty), 0.0);
         assert_eq!(char_coverage((60.0, 50.0, 50.0, 60.0), &empty), 0.0);
@@ -1572,6 +1580,7 @@ mod tests {
             lines: vec![line],
             images: vec![],
             links: vec![],
+            noise: vec![],
         };
         // 字符框 (40,91.2,60,102.5) 与右邻区域 (60,0,100,100) 恰贴边 → 0
         assert_eq!(char_coverage((60.0, 0.0, 100.0, 100.0), &page), 0.0);

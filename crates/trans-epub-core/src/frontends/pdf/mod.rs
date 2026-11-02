@@ -66,6 +66,10 @@ pub(crate) struct RawPage {
     pub width: f32,
     pub height: f32,
     pub lines: Vec<RawLine>,
+    /// 被噪音剔除的行（页眉/页脚/页码/运行页眉）：不再进正文流与切片，但
+    /// 保留供区域检测的差分掩膜用——剔而不露，否则页脚墨迹与水印碎片在
+    /// 差分网格里合并成更高组件被截成图（Go 实测 +11 张碎图）。
+    pub noise: Vec<RawLine>,
     pub images: Vec<RawImage>,
     pub links: Vec<PageLink>,
 }
@@ -160,6 +164,13 @@ impl Frontend for PdfFrontend {
 
         let stats = structure::doc_stats(&pages);
         let heads = structure::HeadLevels::collect(&pages, &stats);
+        if let Some(d) = env.diag.as_ref() {
+            d(&format!(
+                "pdf heading-tiers body={:.1} {}",
+                stats.body_size,
+                heads.describe()
+            ));
+        }
 
         // 图形区域（表格/矢量）→ 截图追加进 images（差分时按图掩掉）；
         // 返回装饰剔除量，与嵌入小图剔除合并汇总
@@ -1020,6 +1031,7 @@ mod tests {
             }],
             images: vec![],
             links: vec![],
+            noise: vec![],
         }];
         let mut warnings = Vec::new();
         {
@@ -1058,6 +1070,7 @@ mod tests {
             }],
             images: vec![],
             links: vec![],
+            noise: vec![],
         }];
         let mut warnings = Vec::new();
         {
@@ -1086,6 +1099,7 @@ mod tests {
             lines: vec![],
             images: vec![img(32.0, false), img(33.0, false), img(10.0, true)],
             links: vec![],
+            noise: vec![],
         }];
         let dropped = filter_small_images(&mut pages);
         assert_eq!(dropped, 1, "仅 h≤32 的嵌入图被剔");
@@ -1118,6 +1132,7 @@ mod tests {
             lines: vec![mk(9.8, "edge"), mk(60.0, "tail")],
             images: vec![],
             links: vec![],
+            noise: vec![],
         }];
         let ranges = vec![
             Range {
@@ -1181,6 +1196,7 @@ mod tests {
             ],
             images: vec![region_img(true)],
             links: vec![],
+            noise: vec![],
         }];
         let ranges = vec![Range {
             title: "a".into(),
@@ -1241,6 +1257,7 @@ mod tests {
                 region: true,
             }],
             links: vec![],
+            noise: vec![],
         }];
         let ranges = vec![Range {
             title: "a".into(),

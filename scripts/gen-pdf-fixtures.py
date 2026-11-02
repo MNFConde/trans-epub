@@ -393,12 +393,13 @@ def build_foot():
 def build_mt():
     # 机翻重排夹具（2026-11-02 增）：译文回填原文本框把小节标题字号拉平到
     # 正文号（10.5，粗体）——字号聚类只剩 20pt 章题一档；粗体独立短行按
-    # 上下行距判 h2（字号档数 1 + 1）。反例同页：粗体题注（Figure 前缀）、
-    # 紧贴正文的粗体 NOTE 标签（下行距 4.5 ≤ 6.3）都不是标题
+    # 上行距（≥2×段落阈）判 h2（字号档数 1 + 1），不看下行距（机翻把标题叠进
+    # 下一段是常态）。反例同页：粗体题注（Figure 前缀）、与上段正常行距相接的
+    # 粗体 NOTE 标签（定义项形态）都不是标题
     mt_head = ParagraphStyle("mthead", fontName="Helvetica-Bold", fontSize=10.5, leading=15,
                              spaceBefore=10, spaceAfter=6)
     mt_label = ParagraphStyle("mtlabel", fontName="Helvetica-Bold", fontSize=10.5, leading=15,
-                              spaceBefore=10, spaceAfter=0)
+                              spaceBefore=0, spaceAfter=0)
     tight = ParagraphStyle("tight", parent=BODY, spaceBefore=0)
     doc = BookDoc("mt.pdf")
     story = [

@@ -20,9 +20,8 @@ const SERIES_TIE: f32 = 0.01;
 const SERIES_BUCKET: f32 = 0.02;
 /// 位置系列：候选行宽上限（页宽占比）——满宽正文/长脚注不是运行元素。
 const SERIES_MAX_WIDTH: f32 = 0.5;
-/// 位置系列：候选行组与页内最近其他行的最小间距（行字号倍数）——
-/// 段末短行与上一行是正常行距，运行元素与正文之间是空档。
-const SERIES_GAP_FACTOR: f32 = 2.0;
+/// 位置系列：候选行组与页内最近其他行的最小间距（行字号倍数）——/// 段末短行与上一行是正常行距，运行元素与正文之间是空档。
+const SERIES_GAP_FACTOR: f32 = 1.8;
 
 /// 规范化：数字 → `#`、空白收敛为单空格、去首尾空白。
 /// 同型页码（— 3 — / — 4 —）归一为同一模式。
@@ -201,17 +200,19 @@ pub(crate) fn strip(
     let mut stripped = 0;
     for (pi, page) in pages.iter_mut().enumerate() {
         let (top, bottom) = (TOP_BAND * page.height, BOTTOM_BAND * page.height);
-        let before = page.lines.len();
-        let mut idx = 0usize;
-        page.lines.retain(|line| {
-            let i = idx;
-            idx += 1;
+        // 剔而不露：移入 page.noise 供区域检测的差分掩膜继续覆盖（直接删除
+        // 会让页脚墨迹与水印碎片在差分网格里合并成更高组件被截成图）
+        for (i, line) in std::mem::take(&mut page.lines).into_iter().enumerate() {
             let in_band = line.y < top || line.y > bottom;
-            if !in_band {
-                return true;
-            }
             let pattern = normalize(&super::restore::line_text(&line.chars).text);
-            let route = noise.get(&pattern).or_else(|| series_strip.get(&(pi, i)));
+            let route = if !in_band {
+                None
+            } else {
+                noise
+                    .get(&pattern)
+                    .or_else(|| series_strip.get(&(pi, i)))
+                    .cloned()
+            };
             match route {
                 Some(route) => {
                     if let Some(d) = diag {
@@ -220,12 +221,12 @@ pub(crate) fn strip(
                             line.y
                         ));
                     }
-                    false
+                    page.noise.push(line);
+                    stripped += 1;
                 }
-                None => true,
+                None => page.lines.push(line),
             }
-        });
-        stripped += before - page.lines.len();
+        }
     }
     stripped
 }
@@ -259,6 +260,7 @@ mod tests {
             lines,
             images: vec![],
             links: vec![],
+            noise: vec![],
         }
     }
 
@@ -266,6 +268,33 @@ mod tests {
     fn normalize_maps_digits_and_collapses_space() {
         assert_eq!(normalize("— 12 —"), "— # —");
         assert_eq!(normalize("  a   b "), "a b");
+    }
+
+    #[test]
+    fn stripped_lines_move_to_noise_not_deleted() {
+        // 剔而不露：被剔行移入 page.noise（差分掩膜仍覆盖，防与水印碎片
+        // 合并被截成图），正文行留在 lines
+        let mut pages = (0..5)
+            .map(|i| {
+                page(
+                    842.0,
+                    vec![
+                        line(40.0, "Sample Manual"),
+                        line(810.0, &format!("— {i} —")),
+                        line(400.0, "Body stays"),
+                    ],
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(strip(&mut pages, &[], None), 10);
+        for p in &pages {
+            assert_eq!(p.lines.len(), 1);
+            assert_eq!(p.noise.len(), 2, "页眉+页码入 noise 掩膜列");
+            assert_eq!(
+                super::super::restore::line_text(&p.lines[0].chars).text,
+                "Body stays"
+            );
+        }
     }
 
     #[test]
