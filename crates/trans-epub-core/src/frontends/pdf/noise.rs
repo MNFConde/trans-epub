@@ -431,6 +431,33 @@ mod tests {
     }
 
     #[test]
+    fn position_series_strips_running_heads_in_top_band() {
+        // 顶带同理（SA 类节级运行页眉 "a whirlwind tour | 31"：文案随章变、
+        // 页码独立成行）：8 页顶部 y=40 两对象（节名随页段变 + 页码），
+        // 下方首行 y=70（空档 30 ≥ 1.8×10）→ 系列全剔；正文留
+        let mut pages = (0..8)
+            .map(|i| {
+                let sec = ["logic", "analysis"][(i / 4) as usize];
+                page(
+                    842.0,
+                    vec![
+                        line(40.0, sec),
+                        line(40.0, &format!("{}", 30 + i)),
+                        line(70.0, "First body line of the page stays."),
+                        line(400.0, "Body stays"),
+                    ],
+                )
+            })
+            .collect::<Vec<_>>();
+        let stripped = strip(&mut pages, &[], None);
+        assert_eq!(stripped, 16, "{stripped}");
+        for p in &pages {
+            assert_eq!(texts(p).len(), 2, "{:?}", texts(p));
+            assert!(!texts(p).iter().any(|t| t == "logic" || t == "analysis"));
+        }
+    }
+
+    #[test]
     fn position_series_needs_three_same_parity_pages() {
         // 4 页只有奇页有短脚（2 页）< max(3, ceil(1.2)) → 不剔
         let mut pages = (0..4)
