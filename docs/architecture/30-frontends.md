@@ -5,7 +5,7 @@ summary: "trans-epub 三前端（均已落地）：md（结构探测六规则+�
 tags: [trans-epub, architecture, frontend, md, mdbook, web, comrak]
 contains: [design]
 created: 2026-10-24
-updated: 2026-10-26
+updated: 2026-11-02
 related: ["../requirements.md", "10-contracts.md", "20-core.md"]
 authoring_mode: ai_generated
 ---
@@ -106,9 +106,9 @@ walk 命中恰好一个 `.pdf` → `kind: "pdf"`，outline = 书签树（`Docume
 
 1. 逐页 `to_text_page` 提字符（`char/origin/size/font`）与图块（嵌入图原字节登记 assets）；行内空格按字符 x 间隙 > 0.25×字号重建（CJK 不插）。
 2. 行 → 段：字号/字体一致性 + 垂直间距；跨行复原（去断词、连字规范化 U+FB00–FB06）。
-3. XY-cut 定阅读顺序；页眉页脚带（±8% 外沿）跨页重复模式剔除（页数 ≥ 3 才启用）。
-4. 结构标注：字号相对聚类 → h1/h2/h3（候选 = 正文×1.15 的短单行）；等宽字体连续行 → `<pre><code>`（剥 `XXXXXX+` 子集前缀判定）。
-5. 图形区域：pixmap 与文字 quad 粗网格掩码差分的连通域——直线占比高判表格（区域截图 + warning），否则矢量插图（区域截图 + warning）。
+3. XY-cut 定阅读顺序；页眉页脚带（±8% 外沿）跨页重复模式剔除（页数 ≥ 3 才启用）+ 位置系列剔除（同奇偶页同带同 y 档的短行，不比文本——节级页脚，2026-11-02 增）。
+4. 结构标注：字号相对聚类 → h1/h2/h3（候选 = 正文×1.08 的短单行；2026-11-02 更正文档漂移 1.15→1.08）+ 粗体层（字号拉平的机翻书：粗体独立短行按上下行距判标题，层级 = 字号档数+1，2026-11-02 增）；等宽字体连续行 → `<pre><code>`（剥 `XXXXXX+` 子集前缀判定）。
+5. 图形区域：pixmap 与文字 quad 粗网格掩码差分的连通域——直线占比高判表格（区域截图 + warning），否则矢量插图（区域截图 + warning）；区域内文字剔除按墨迹核心 rect（直线 run 骨架）判，框外满宽正文行不剔（2026-11-02 增）。
 6. 汇总检查：乱码比例（>5% → warning）；噪音剔除后正文字符数 = 0 → 致命轨"疑似扫描版需 OCR"。
 
 HTML 输出契约：`<h1..h3 id>`（slug 去重同算法）/ `<p>` / `<pre><code>` / `<img src>`（assets Path 键）/ `<a href>`（URI 原样；GoTo 解析成书内 `#slug`，失败纯文本 + warning）。单页提取失败 → warning 跳页继续。与 pass 链的配合：highlight pass 只碰 `language-X` 类（pdf 代码块无语言标注，静默跳过）；link-rewrite 只见 URI 与 `#anchor`，Path 世界既有语义自然兼容。
