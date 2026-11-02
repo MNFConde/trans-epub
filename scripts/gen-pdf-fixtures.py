@@ -536,8 +536,54 @@ def build_overlay():
                   "stripping have stable evidence to work on.", BODY),
         PageBreak(),
         Paragraph("Third page closes the overlay specimen book.", BODY),
+        PageBreak(),
+        Paragraph("Bridge Chapter", H1),
+        BridgedShell(),
     ]
     doc.build(story)
+
+
+class BridgedShell(Flowable):
+    """水印桥接复刻（2026-11-02 三缺口轮）：0.25pt 细边框壳（内含一行）+ 浅灰
+    斜向色带（机翻水印章的形态，gray 0.94 < 250 入 painted 格）从壳底斜穿
+    到下方两行满宽正文——组件 bbox 被撑到吞进两行。期望：核心 = 壳框，两行
+    正文留在流（允许同时出现在截图里），壳内行只在截图。"""
+
+    def __init__(self):
+        super().__init__()
+        self.width = 430
+        self.height = 130
+
+    def wrap(self, availWidth, availHeight):
+        return (self.width, self.height)
+
+    def draw(self):
+        c = self.canv
+        c.saveState()
+        c.setLineWidth(0.25)
+        c.setStrokeColor(colors.Color(0.3, 0.5, 0.8))
+        c.rect(0, 80, 360, 45, stroke=1, fill=0)
+        c.setFillGray(0)
+        c.setFont("Helvetica", 10)
+        c.drawString(6, 98, "Shell interior line stays only in the screenshot")
+        # 两行正文：宽度须 ≥ 50% 页宽（正文形态线 297.5pt）且止于色带左侧
+        #（x<330），色带走文字右侧空白——穿过文字会被字符掩膜切断、桥不起来
+        c.setFont("Helvetica", 11)
+        for y, text in ((46, "The first body line below the shell must stay in the flow, always."),
+                        (28, "The second body line below the shell is prose too and must stay.")):
+            w = pdfmetrics.stringWidth(text, "Helvetica", 11)
+            assert 298 <= w <= 326, (text, w)
+            c.drawString(0, y, text)
+        # 斜向浅灰色带：从壳底右段 (330..342, 84) 斜到右下 (430..442, 2)，宽 ~8pt
+        c.setFillGray(0.94)
+        p = c.beginPath()
+        p.moveTo(330, 84)
+        p.lineTo(342, 84)
+        p.lineTo(442, 2)
+        p.lineTo(430, 2)
+        p.close()
+        c.drawPath(p, fill=1, stroke=0)
+        c.restoreState()
 
 
 if __name__ == "__main__":

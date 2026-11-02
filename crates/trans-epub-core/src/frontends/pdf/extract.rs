@@ -123,6 +123,7 @@ fn page_of(doc: &mupdf::Document, index: i32) -> Result<(RawPage, u32, Vec<Strin
                                 x1: b.x1,
                                 y1: b.y1,
                                 data,
+                                core: (b.x0, b.y0, b.x1, b.y1),
                                 region: false,
                             });
                         }

@@ -40,9 +40,19 @@ pub(crate) fn detect_page(
         }
         let char_cov = char_coverage(rect, page);
         let (ring_ratio, interior_frac) = ring_stats(&grid, (x0, y0, x1, y1));
+        let core = run_core(&grid, (x0, y0, x1, y1))
+            .and_then(|c| clamp_rect(cells_rect(c), rect))
+            .unwrap_or(rect);
+        if core != rect {
+            diag.push(format!(
+                "pdf p{page_no} core ({:.0},{:.0},{:.0},{:.0})→({:.0},{:.0},{:.0},{:.0})",
+                rect.0, rect.1, rect.2, rect.3, core.0, core.1, core.2, core.3
+            ));
+        }
         match crop_png(pixmap, rect) {
             Ok(png) => regions.push(Region {
                 rect,
+                core,
                 kind,
                 png,
                 light_frac,
@@ -304,6 +314,10 @@ const DARK_TOL: f32 = 0.001;
 
 pub(crate) struct Region {
     pub rect: (f32, f32, f32, f32),
+    /// 墨迹核心 rect（10-contracts「区域与正文互斥」墨迹核心防线）：直线 run
+    /// 骨架的包围盒（夹进 rect），无骨架 = rect。正文剔除按它判，裁剪/让位
+    /// 仍按 rect——水印桥接撑大 bbox 吞进的框外正文行不再被剔丢。
+    pub core: (f32, f32, f32, f32),
     pub kind: RegionKind,
     pub png: Vec<u8>,
     /// painted 格中主导亮度带 ≥ [`LIGHT_BAND`] 的占比（0-1）——浅底判据输入。
@@ -512,6 +526,82 @@ fn components(grid: &Grid) -> Vec<CompGeom> {
 }
 
 /// 横竖长直线计数：≥2 条横线且 ≥2 条竖线 → 表格。
+/// 直线 run 骨架 bbox（格坐标）：横 run ≥ [`LINE_RUN`]×宽 或竖 run ≥
+/// [`LINE_RUN`]×高 的 painted 格并集的包围盒；无长 run → None。壳框的四边、
+/// 表格的栅格、实心块的整行整列都是长 run；水印斜向文字与被掩膜的正文
+/// 行只留零散格，落不进骨架——这就是"区域核心"的由来。
+fn run_core(
+    grid: &Grid,
+    bbox: (usize, usize, usize, usize),
+) -> Option<(usize, usize, usize, usize)> {
+    let (x0, y0, x1, y1) = bbox;
+    let (w, h) = ((x1 - x0) as f32, (y1 - y0) as f32);
+    let mut core: Option<(usize, usize, usize, usize)> = None;
+    let mut extend = |cx0: usize, cy0: usize, cx1: usize, cy1: usize| {
+        core = Some(match core {
+            None => (cx0, cy0, cx1, cy1),
+            Some((a, b, c, d)) => (a.min(cx0), b.min(cy0), c.max(cx1), d.max(cy1)),
+        });
+    };
+    for y in y0..y1 {
+        let mut start = None;
+        for x in x0..=x1 {
+            let on = x < x1 && grid.get(x, y);
+            match (on, start) {
+                (true, None) => start = Some(x),
+                (false, Some(s)) => {
+                    if (x - s) as f32 >= LINE_RUN * w {
+                        extend(s, y, x, y + 1);
+                    }
+                    start = None;
+                }
+                _ => {}
+            }
+        }
+    }
+    for x in x0..x1 {
+        let mut start = None;
+        for y in y0..=y1 {
+            let on = y < y1 && grid.get(x, y);
+            match (on, start) {
+                (true, None) => start = Some(y),
+                (false, Some(s)) => {
+                    if (y - s) as f32 >= LINE_RUN * h {
+                        extend(x, s, x + 1, y);
+                    }
+                    start = None;
+                }
+                _ => {}
+            }
+        }
+    }
+    core
+}
+
+/// 格 bbox → pt 矩形。
+fn cells_rect(c: (usize, usize, usize, usize)) -> (f32, f32, f32, f32) {
+    (
+        c.0 as f32 * CELL,
+        c.1 as f32 * CELL,
+        c.2 as f32 * CELL,
+        c.3 as f32 * CELL,
+    )
+}
+
+/// 矩形夹进 bounds；空交 → None。
+fn clamp_rect(
+    r: (f32, f32, f32, f32),
+    bounds: (f32, f32, f32, f32),
+) -> Option<(f32, f32, f32, f32)> {
+    let c = (
+        r.0.max(bounds.0),
+        r.1.max(bounds.1),
+        r.2.min(bounds.2),
+        r.3.min(bounds.3),
+    );
+    (c.2 > c.0 && c.3 > c.1).then_some(c)
+}
+
 fn classify(grid: &Grid, x0: usize, y0: usize, x1: usize, y1: usize) -> RegionKind {
     let w = x1 - x0;
     let h = y1 - y0;
@@ -784,6 +874,7 @@ mod tests {
     fn region(rect: (f32, f32, f32, f32), light_frac: f32) -> Region {
         Region {
             rect,
+            core: rect,
             kind: RegionKind::Vector,
             png: vec![],
             light_frac,
@@ -799,6 +890,7 @@ mod tests {
     fn region_full(rect: (f32, f32, f32, f32), light: f32, painted: f32, char_cov: f32) -> Region {
         Region {
             rect,
+            core: rect,
             kind: RegionKind::Vector,
             png: vec![],
             light_frac: light,
@@ -809,6 +901,48 @@ mod tests {
             dark_frac: 0.0,
             inner_ink_structs: 0,
         }
+    }
+
+    #[test]
+    fn run_core_is_bbox_of_long_runs_only() {
+        // 壳框 (5..25)×(4..14) 四边 + 框外零散"水印"格把组件 bbox 撑到 (3,1)..(25,18)：
+        // 横 run 20 格 ≥ 0.7×22 进骨架，竖边 10 格 < 0.7×17 不进，零散格不进
+        // → 核心 = 两条横边的包围盒 = 框本体
+        let mut cells = vec![];
+        for x in 5..25 {
+            cells.push((x, 4, 0));
+            cells.push((x, 13, 0));
+        }
+        for y in 4..14 {
+            cells.push((5, y, 0));
+            cells.push((24, y, 0));
+        }
+        for &(x, y) in &[(7, 16), (9, 17), (12, 17), (20, 1), (3, 2)] {
+            cells.push((x, y, 0));
+        }
+        let g = grid(30, 20, &cells);
+        assert_eq!(run_core(&g, (3, 1, 25, 18)), Some((5, 4, 25, 14)));
+        // 只有零散格：无骨架 → None（核心回退 = 区域 rect）
+        let g2 = grid(30, 20, &[(7, 16, 0), (9, 17, 0), (12, 17, 0)]);
+        assert_eq!(run_core(&g2, (0, 0, 30, 20)), None);
+        // 实心块：整行整列皆长 run → 核心 = 整块（SA 卡底不被裁小）
+        let solid: Vec<_> = (10..20)
+            .flat_map(|x| (5..9).map(move |y| (x, y, 0)))
+            .collect();
+        let g3 = grid(30, 20, &solid);
+        assert_eq!(run_core(&g3, (10, 5, 20, 9)), Some((10, 5, 20, 9)));
+    }
+
+    #[test]
+    fn clamp_rect_intersects_or_none() {
+        assert_eq!(
+            clamp_rect((0.0, 0.0, 100.0, 100.0), (10.0, 20.0, 50.0, 60.0)),
+            Some((10.0, 20.0, 50.0, 60.0))
+        );
+        assert_eq!(
+            clamp_rect((0.0, 0.0, 5.0, 5.0), (10.0, 20.0, 50.0, 60.0)),
+            None
+        );
     }
 
     #[test]
@@ -936,6 +1070,7 @@ mod tests {
                 x1: 60.0,
                 y1: 160.0,
                 data: vec![],
+                core: (50.0, 150.0, 60.0, 160.0),
                 region: false,
             },
             RawImage {
@@ -944,6 +1079,7 @@ mod tests {
                 x1: 80.0,
                 y1: 160.0,
                 data: vec![],
+                core: (70.0, 150.0, 80.0, 160.0),
                 region: true,
             },
         ];

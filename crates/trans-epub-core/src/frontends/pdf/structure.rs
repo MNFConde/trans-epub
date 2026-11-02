@@ -56,7 +56,7 @@ fn line_size(line: &RawLine) -> f32 {
         .map_or(0.0, |(k, _)| k as f32 / 10.0)
 }
 
-fn line_mono(line: &RawLine) -> bool {
+pub(crate) fn line_mono(line: &RawLine) -> bool {
     !line.chars.is_empty() && line.chars.iter().all(|c| c.mono)
 }
 

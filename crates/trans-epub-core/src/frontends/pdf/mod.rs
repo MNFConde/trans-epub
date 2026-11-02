@@ -54,6 +54,9 @@ pub(crate) struct RawImage {
     pub y1: f32,
     /// PNG 字节（嵌入图重渲染 / 区域截图）。
     pub data: Vec<u8>,
+    /// 墨迹核心 rect（区域截图 = 直线 run 骨架夹进 rect；嵌入图 = 自身 rect）
+    /// ——正文剔除按它判（10-contracts「区域与正文互斥」墨迹核心防线）。
+    pub core: (f32, f32, f32, f32),
     /// true = graphics 发现的表格/矢量区域（渲染差分时按图掩掉）。
     pub region: bool,
 }
@@ -380,6 +383,7 @@ fn detect_regions(
                 x1: region.rect.2,
                 y1: region.rect.3,
                 data: region.png,
+                core: region.core,
                 region: true,
             });
         }
@@ -632,14 +636,17 @@ fn assign_slices<'a>(
     ranges: &[Range],
     diag: Option<&DiagSink>,
 ) -> Vec<Vec<(u32, structure::PageSlice<'a>)>> {
-    // 每页的区域截图 rect（正文剔除用；嵌入图不剔正文）
-    let region_rects: Vec<Vec<(f32, f32, f32, f32)>> = pages
+    // 每页的区域截图 rect + 墨迹核心（正文剔除用；嵌入图不剔正文）
+    let region_rects: Vec<Vec<RegionBox>> = pages
         .iter()
         .map(|p| {
             p.images
                 .iter()
                 .filter(|i| i.region)
-                .map(|i| (i.x0, i.y0, i.x1, i.y1))
+                .map(|i| RegionBox {
+                    rect: (i.x0, i.y0, i.x1, i.y1),
+                    core: i.core,
+                })
                 .collect()
         })
         .collect();
@@ -686,13 +693,30 @@ fn assign_slices<'a>(
     out
 }
 
+/// 区域截图的两个矩形：`rect` 裁剪/让位用，`core` 正文剔除用。
+#[derive(Clone, Copy)]
+struct RegionBox {
+    rect: (f32, f32, f32, f32),
+    core: (f32, f32, f32, f32),
+}
+
+/// 正文形态：行宽 ≥ 50% 页宽且非等宽——区域 rect 吞进但核心之外时受保护；
+/// 短行（图内标签）不受保护照剔。
+fn body_like(line: &RawLine, page: &RawPage) -> bool {
+    let (x0, _, x1, _) = graphics::line_rect(line);
+    x1 - x0 >= BODY_LIKE_WIDTH * page.width && !structure::line_mono(line)
+}
+
+/// 正文形态行宽下限（页宽占比）。
+const BODY_LIKE_WIDTH: f32 = 0.5;
+
 fn push_slice<'a>(
     out: &mut Vec<(u32, structure::PageSlice<'a>)>,
     pi: usize,
     page: &'a RawPage,
     y_from: f32,
     y_to: f32,
-    regions: &[(f32, f32, f32, f32)],
+    regions: &[RegionBox],
     diag: Option<&DiagSink>,
 ) {
     const DROP_COV: f32 = 0.7;
@@ -706,23 +730,36 @@ fn push_slice<'a>(
             }
             // 区域文字剔除（10-contracts「区域与正文互斥」②）：行被区域
             // 截图 rect 覆盖 ≥0.7 → 该行以截图为唯一呈现，不进正文流
-            //（OSTEP 表格行 / SA 图内标签"图文双份"的根因）；部分交叠保留
+            //（OSTEP 表格行 / SA 图内标签"图文双份"的根因）；部分交叠保留。
+            // 墨迹核心防线：rect 吞进但核心覆盖 <0.7 的满宽正文行保留——
+            // 水印桥接撑大 bbox 时剔除会把"重复"变成"丢失"
             let lr = graphics::line_rect(l);
             let la = graphics::rect_area(lr);
             if la <= 0.0 {
                 return true;
             }
             for rg in regions {
-                let cov = graphics::rect_inter(lr, *rg) / la;
-                if cov >= DROP_COV {
+                let cov = graphics::rect_inter(lr, rg.rect) / la;
+                if cov < DROP_COV {
+                    continue;
+                }
+                let core_cov = graphics::rect_inter(lr, rg.core) / la;
+                if core_cov < DROP_COV && body_like(l, page) {
                     if let Some(d) = diag {
                         d(&format!(
-                            "pdf p{pi} text-exclude ({:.0},{:.0},{:.0},{:.0}) cov {:.2}",
-                            lr.0, lr.1, lr.2, lr.3, cov
+                            "pdf p{pi} text-keep ({:.0},{:.0},{:.0},{:.0}) cov {cov:.2} core {core_cov:.2} 正文形态",
+                            lr.0, lr.1, lr.2, lr.3
                         ));
                     }
-                    return false;
+                    continue;
                 }
+                if let Some(d) = diag {
+                    d(&format!(
+                        "pdf p{pi} text-exclude ({:.0},{:.0},{:.0},{:.0}) cov {cov:.2}",
+                        lr.0, lr.1, lr.2, lr.3
+                    ));
+                }
+                return false;
             }
             true
         })
@@ -1040,6 +1077,7 @@ mod tests {
             x1: 100.0,
             y1: h,
             data: vec![],
+            core: (0.0, 0.0, 100.0, h),
             region,
         };
         let mut pages = vec![RawPage {
@@ -1130,6 +1168,7 @@ mod tests {
             x1: 300.0,
             y1: 205.0,
             data: vec![],
+            core: (50.0, 95.0, 300.0, 205.0),
             region,
         };
         let pages = vec![RawPage {
@@ -1159,6 +1198,62 @@ mod tests {
             ["para", "half"],
             "区域覆盖行剔除、部分交叠保留: {texts:?}"
         );
+    }
+
+    #[test]
+    fn assign_slices_keeps_body_lines_outside_region_core() {
+        // 墨迹核心防线（10-contracts「区域与正文互斥」）：区域 rect 吞进但
+        // 核心之外的满宽正文行保留（水印桥接撑大 bbox 的讽刺框下两行）；
+        // 核心内的行与核心外的短行（图内标签）照剔
+        let mk = |y: f32, text: &str| RawLine {
+            y,
+            chars: text
+                .chars()
+                .enumerate()
+                .map(|(i, ch)| RawChar {
+                    ch,
+                    x: 60.0 + i as f32 * 8.0,
+                    w: 8.0,
+                    size: 10.0,
+                    mono: false,
+                    bold: false,
+                    link: None,
+                })
+                .collect(),
+        };
+        let long = "body line wide enough to be prose.."; // 35 字 ×8 = 280 ≥ 50%×500
+        let pages = vec![RawPage {
+            width: 500.0,
+            height: 800.0,
+            lines: vec![
+                mk(110.0, "row1"), // 核心内 → 剔
+                mk(190.0, long),   // rect 内核心外、满宽 → 留（text-keep）
+                mk(200.0, "lbl"),  // rect 内核心外、短 → 剔（标签）
+                mk(220.0, "para"), // 区外 → 留
+            ],
+            images: vec![RawImage {
+                x0: 50.0,
+                y0: 95.0,
+                x1: 300.0,
+                y1: 205.0,
+                data: vec![],
+                core: (50.0, 95.0, 300.0, 160.0),
+                region: true,
+            }],
+            links: vec![],
+        }];
+        let ranges = vec![Range {
+            title: "a".into(),
+            page: 0,
+            y: 0.0,
+        }];
+        let out = assign_slices(&pages, &ranges, None);
+        let texts: Vec<String> = out[0]
+            .iter()
+            .flat_map(|(_, s)| s.lines.iter())
+            .map(|l| restore::line_text(&l.chars).text)
+            .collect();
+        assert_eq!(texts, [long, "para"], "{texts:?}");
     }
 
     #[test]

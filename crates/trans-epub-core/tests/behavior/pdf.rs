@@ -385,3 +385,31 @@ fn overlay_shell_flows_card_single_figure_table_rows_excluded() {
     );
     assert!(!plain.contains("yk-done"), "表行文字剔除: {plain}");
 }
+
+#[test]
+fn bridged_shell_keeps_body_lines_in_flow() {
+    // 墨迹核心防线（10-contracts「区域与正文互斥」）：overlay 第 4 页浅灰斜向
+    // 色带把 0.25pt 壳框与下方两行满宽正文桥成一个组件——核心 = 壳框，两行
+    // 正文必须留在流（允许同时出现在截图里：桥接区重复可删、丢失不可恢复）；
+    // 壳内行仍只在截图
+    let output = convert_pdf("pdf/overlay");
+    let ch2 = utf8("OEBPS/Text/ch00002.xhtml", &output);
+    let plain = crate::support::plain_text(&ch2);
+    assert!(
+        plain.contains("The first body line below the shell must stay in the flow"),
+        "框下第一行正文不得被剔丢: {plain}"
+    );
+    assert!(
+        plain.contains("The second body line below the shell is prose too"),
+        "框下第二行正文不得被剔丢: {plain}"
+    );
+    assert!(
+        !plain.contains("Shell interior line stays only in the screenshot"),
+        "壳内行以截图为唯一呈现: {plain}"
+    );
+    assert_eq!(
+        ch2.matches("<figure").count(),
+        1,
+        "桥接组件一张 figure: {ch2}"
+    );
+}
