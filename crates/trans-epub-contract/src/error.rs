@@ -74,6 +74,15 @@ pub enum WarningCode {
     PdfLinkDegraded,
     /// pdf 装饰区域剔除（2026-11-01 增）：浅底纹/同位水印不截图，文字照常提取。
     PdfDecorSkipped,
+    /// epub 前端单章解析失败跳过（2026-11-19 增）：义务 5——坏章不中止，
+    /// 汇总一条含跳过清单的 warning；全部章失败才落致命轨。
+    EpubChapterSkipped,
+    /// epub 前端资源缺失（2026-11-19 增）：manifest 声明或正文引用的资源
+    /// 在 zip 容器中无字节（或被加密）——登记 Missing 降级继续。
+    EpubAssetMissing,
+    /// epub 前端 linear="no" spine 条目跳过（2026-11-19 增）：非正文流
+    /// 语义，汇总一条含条目清单的 warning。
+    EpubLinearSkipped,
 }
 
 impl WarningCode {
@@ -97,6 +106,9 @@ impl WarningCode {
             WarningCode::PdfNoiseStripped => "pdf-noise-stripped",
             WarningCode::PdfLinkDegraded => "pdf-link-degraded",
             WarningCode::PdfDecorSkipped => "pdf-decor-skipped",
+            WarningCode::EpubChapterSkipped => "epub-chapter-skipped",
+            WarningCode::EpubAssetMissing => "epub-asset-missing",
+            WarningCode::EpubLinearSkipped => "epub-linear-skipped",
         }
     }
 }
@@ -133,6 +145,9 @@ mod tests {
             (WarningCode::PdfNoiseStripped, "pdf-noise-stripped"),
             (WarningCode::PdfLinkDegraded, "pdf-link-degraded"),
             (WarningCode::PdfDecorSkipped, "pdf-decor-skipped"),
+            (WarningCode::EpubChapterSkipped, "epub-chapter-skipped"),
+            (WarningCode::EpubAssetMissing, "epub-asset-missing"),
+            (WarningCode::EpubLinearSkipped, "epub-linear-skipped"),
         ];
         for (code, name) in table {
             assert_eq!(code.as_str(), name);
