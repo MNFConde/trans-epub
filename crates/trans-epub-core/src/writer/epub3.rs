@@ -304,7 +304,7 @@ fn render_opf(
     // 要求超链接可达，义务页按普通内容页处理最稳）
     for (i, font) in book.fonts.iter().enumerate() {
         manifest.push_str(&format!(
-            "    <item id=\"font{i:02}\" href=\"Fonts/{}\" media-type=\"application/font-sfnt\"/>\n",
+            "    <item id=\"font{i:02}\" href=\"{}\" media-type=\"application/font-sfnt\"/>\n",
             opf_href(&paths::font_zip_path(&font.filename))
         ));
     }
