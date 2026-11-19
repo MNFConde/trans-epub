@@ -1,16 +1,16 @@
 ---
 type: architecture
 status: active
-summary: "trans-epub 三前端（均已落地）：md（结构探测六规则+声明覆盖+comrak 方言）、mdbook（SUMMARY 自解析不拍平+指令展开表）、web（Pages 顺序即书序+选择器预设+language class 存活+编码链）；前端选择协调与各前端的 golden fixtures 要求"
+summary: "trans-epub 五前端：md（结构探测六规则+声明覆盖+comrak 方言）、mdbook（SUMMARY 自解析不拍平+指令展开表）、web（Pages 顺序即书序+选择器预设+language class 存活+编码链）、pdf（mupdf 重排）、epub（重整路线）；前端选择协调与各前端的 golden fixtures 要求"
 tags: [trans-epub, architecture, frontend, md, mdbook, web, comrak]
 contains: [design]
 created: 2026-10-24
-updated: 2026-11-02
+updated: 2026-11-19
 related: ["../requirements.md", "10-contracts.md", "20-core.md"]
 authoring_mode: ai_generated
 ---
 
-# 源归一前端（md / mdbook / web）
+# 源归一前端（md / mdbook / web / pdf / epub）
 
 ## 总则
 
@@ -113,9 +113,13 @@ walk 命中恰好一个 `.pdf` → `kind: "pdf"`，outline = 书签树（`Docume
 
 HTML 输出契约：`<h1..h3 id>`（slug 去重同算法）/ `<p>` / `<pre><code>` / `<img src>`（assets Path 键）/ `<a href>`（URI 原样；GoTo 解析成书内 `#slug`，失败纯文本 + warning）。单页提取失败 → warning 跳页继续。与 pass 链的配合：highlight pass 只碰 `language-X` 类（pdf 代码块无语言标注，静默跳过）；link-rewrite 只见 URI 与 `#anchor`，Path 世界既有语义自然兼容。
 
+## epub 前端（2026-11-19 实施）
+
+EPUB → BookDraft 重整（reflowable-only 第一档："半成品 EPUB 进、干净 EPUB3 出"）。契约与阈值口径在 10-contracts.md「epub 前端」，本节记实现形态。代码 `frontends/epub/` 子模块：`container.rs`（zip 准入/兜底双层安全 + encryption 判定）、`opf.rs`（quick-xml 解析 package：manifest/spine/dc:*）、`toc.rs`（nav XHTML / ncx 双解析）、`clean.rs`（body 抽取 + 属性清洗 + XML 安全序列化）。`Chapter.source` 与资产键统一用 zip 内部路径编址——link-rewrite Path 世界语义零改动。模块内容随实施充实。
+
 ## 前端选择协调
 
-注册顺序即优先级：**mdbook → md → web → pdf**（默认注册序全量落地）。mdbook 先探（发现 book.toml/SUMMARY.md 即接管，散装 md 规则不会误吃 mdBook 项目）；web 只认 Pages 源，md / mdbook / pdf 只认 Vfs 源，互不冲突（pdf 只吃恰好一个 `.pdf` 的 Vfs，探测面与其他前端不相交）。多命中属正常（散装 md 目录同时也是"一堆 md 文件"），取第一个，其余作为 alternatives 呈现给壳层。
+注册顺序即优先级：**mdbook → md → web → pdf → epub**（默认注册序全量落地）。mdbook 先探（发现 book.toml/SUMMARY.md 即接管，散装 md 规则不会误吃 mdBook 项目）；web 只认 Pages 源，md / mdbook / pdf / epub 只认 Vfs 源，互不冲突（pdf 只吃恰好一个 `.pdf` 的 Vfs，epub 只吃恰好一个 `.epub` 且 container.xml 实证的 Vfs，探测面与其他前端不相交）。多命中属正常（散装 md 目录同时也是"一堆 md 文件"），取第一个，其余作为 alternatives 呈现给壳层。
 
 ## golden fixtures 要求
 
@@ -125,3 +129,4 @@ HTML 输出契约：`<h1..h3 id>`（slug 去重同算法）/ `<p>` / `<pre><code
 | mdbook | 嵌套 SUMMARY（≥3 层）、part 标题、draft 章、include 区间语法、rustdoc_include 锚点、hide 行、缺失 include 目标 |
 | web | 四个预设各一组样本页（`fixtures/web/presets/`）+ 脏 HTML 边角集（golden 样书 `web`：缺 main/article 的 `.markdown-body` 页、代码块无 language class、相对/绝对/同源绝对混合链接、非 UTF-8 编码页、重复 URL、非 HTML 资源） |
 | pdf | 书签两章 + 字号三级标题 + 等宽代码块 + 断词/连字 + CJK 无空格 + URI/GoTo 链接 + 嵌入图（golden 字节级）；纯图扫描样（致命轨负例）；双栏页（XY-cut）；表格页（放弃语义重建 + warning）；无书签单章样（`fixtures/pdf/`，生成脚本 `scripts/gen-pdf-fixtures.py`） |
+| epub | 合法 EPUB3（nav）+ 合法 EPUB2（ncx-only）+ 脏 CSS 样 + DRM 样（spine 加密致命轨）+ 字体混淆样（跳过继续）+ 畸形 zip 组（zip-slip/条目超限/谎报 sizes/流式超限/截断）+ SVG 包裹图像 + multi 负例（probe 0/≥2）；golden 输入样书（nav/封面/代码块/跨章链接/脚注/SVG）（`fixtures/epub/`，生成脚本 `scripts/gen-epub-fixtures.py`） |

@@ -31,10 +31,12 @@ crates/trans-epub-core/src/
 ├── refs.rs         // 相对引用解析（章节基址 + percent-decode + 自然排序）：
 │                   //   前端资产登记与 link-rewrite 共用的地基
 ├── frontends/
-│   ├── mod.rs      // 默认注册序：mdbook → md → web（详见 30-frontends.md）
+│   ├── mod.rs      // 默认注册序：mdbook → md → web → pdf → epub（详见 30-frontends.md）
 │   ├── md.rs
 │   ├── mdbook.rs
-│   └── web.rs
+│   ├── web.rs
+│   ├── pdf/        // pdf 前端五模块（30-frontends.md「pdf 前端」）
+│   └── epub/       // epub 前端模块（30-frontends.md「epub 前端」）
 ├── pipeline/
 │   ├── mod.rs      // Pass trait + PassCtx（解析一次 → 逐 pass → 序列化一次）
 │   ├── asset_resolve.rs
@@ -66,7 +68,7 @@ pub struct Io {
 }
 
 impl Converter {
-    /// 默认装配：mdbook → md → web 前端；标准 pass 链；epub3 writer
+    /// 默认装配：mdbook → md → web → pdf → epub 前端；标准 pass 链；epub3 writer
     pub fn new() -> Self;
 
     // ---- 装配扩展点（开闭原则的入口）----

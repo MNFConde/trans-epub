@@ -22,6 +22,10 @@ encoding_rs = "0.8"
 mupdf = { git = "https://github.com/messense/mupdf-rs", rev = "d03a17106e0164fe84c6e7fbe415cda20297825f", default-features = false, features = ["base14-fonts"] }
 globset = "0.4"
 html5ever = "0.40"
+# epub 前端结构 XML 解析（container.xml / OPF / ncx / encryption.xml）——
+# html5ever 是 HTML 解析器，会吞 XML 自闭合 <item/> 的斜杠致包文档结构
+# 嵌套错乱，不可用于此面（口径 10-contracts.md「epub 前端」）
+quick-xml = "0.38"
 scraper = { version = "0.29", features = ["deterministic"] }
 sha2 = "0.11"
 # exact 子集模式：char→glyph 映射（ttf-parser）+ 轮廓子集化（subsetter，
