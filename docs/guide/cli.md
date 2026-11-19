@@ -5,7 +5,7 @@ summary: "命令参考（旗标全表单一事实源）：路径族与 crawl 采
 tags: [trans-epub, guide, cli, reference]
 contains: [checklist]
 created: 2026-10-25
-updated: 2026-10-30
+updated: 2026-11-20
 related: ["README.md", "../architecture/60-cli.md", "../architecture/40-fetch.md"]
 authoring_mode: ai_generated
 ---
@@ -15,7 +15,7 @@ authoring_mode: ai_generated
 trans-epub 只有两族命令，通用旗标两族扁平复用：
 
 ```text
-trans-epub <PATH> [通用旗标]                  # 路径族：本地 markdown / mdBook
+trans-epub <PATH> [通用旗标]                  # 路径族：本地 markdown / mdBook / PDF / EPUB
 trans-epub crawl <start> [采集旗标] [通用旗标]  # 采集族：静态文档站
 ```
 
@@ -23,7 +23,7 @@ trans-epub crawl <start> [采集旗标] [通用旗标]  # 采集族：静态文�
 
 ## 路径族
 
-`PATH` 是 markdown 文件，或包含 markdown 的目录。前端自动探测：含 `SUMMARY.md` 的 mdBook 项目优先，否则按散装 markdown 处理。既不给 `PATH` 也不给子命令时为用法错误（退出码 2）。
+`PATH` 是 markdown 文件、包含 markdown 的目录、单个 `.pdf` 或单个 `.epub` 文件。前端自动探测：含 `SUMMARY.md` 的 mdBook 项目优先 → 恰好一个 `.pdf`（非扫描版重排）→ 恰好一个 `.epub`（重整）→ 否则按散装 markdown 处理。既不给 `PATH` 也不给子命令时为用法错误（退出码 2）。
 
 ## 采集族（crawl）
 

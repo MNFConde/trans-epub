@@ -282,3 +282,29 @@ fn svg_wrapped_image_is_registered_and_rewritten() {
         output.report.warnings
     );
 }
+
+// ---------------------------------------------------------------------------
+// dogfood：六本自产 golden 产物喂回 epub 前端（回归 + 健壮性冒烟）
+// ---------------------------------------------------------------------------
+
+#[test]
+fn dogfood_own_golden_outputs_round_trip() {
+    use crate::support::{GOLDEN, convert_vfs};
+
+    for name in ["flat", "mdbook", "single", "tree", "pdf", "web"] {
+        // from_dir 对单文件路径 = 单文件 Vfs（恰好一个 .epub，probe 命中）
+        let vfs = MemVfs::from_dir(format!("{GOLDEN}/{name}.epub"))
+            .unwrap_or_else(|e| panic!("golden {name} readable: {e}"));
+        let output = convert_vfs(vfs, ResolvedConfig::default());
+        assert!(
+            output.report.stats.chapters >= 1,
+            "dogfood {name}: chapters = {}",
+            output.report.stats.chapters
+        );
+        assert!(
+            !has_warning(&output, WarningCode::EpubChapterSkipped),
+            "dogfood {name}: 自产产物不应有坏章: {:?}",
+            output.report.warnings
+        );
+    }
+}

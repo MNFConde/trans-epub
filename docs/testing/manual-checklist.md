@@ -5,7 +5,7 @@ summary: "trans-epub 真机抽验清单：MVP 里程碑合入前全量抽验；�
 tags: [trans-epub, testing, manual-checklist, epub-readers]
 contains: [checklist]
 created: 2026-10-24
-updated: 2026-11-01
+updated: 2026-11-20
 related: ["../requirements.md", "../architecture/50-writer.md"]
 authoring_mode: ai_generated
 ---
@@ -123,6 +123,15 @@ cargo run -p trans-epub-cli -- crates/trans-epub-core/tests/fixtures/flat -o fla
 - [x] 机翻书（沉浸式翻译类）小节标题进 nav/目录（粗体层：字号拉平的标题按粗体+上行距判级，Go 第一章 原子性/内存访问同步/死锁/饥饿 应为 h3）（20261105 更正：h3 进了**内容标题层**——iframe 与 xhtml 实证 64 处真 h3+锚点；**未进 nav 目录**——nav.xhtml 平铺 10 章、Koodo 目录面板无小节条目，"进导航"表述与产物不符；writer 的 nav=书签树，Go 书书签平铺属契约行为，是否把章内 h3 纳入 nav 子条目属新决策）
 - [x] 机翻书正文无裸页脚行（节级页脚"节名 | 页码"三对象与 verso 章名被位置系列剔除，第一章应为 0 处）（20261105：Go 抽查 12 页底部全净）
 - [x] 框外正文不丢：提示框截图下方的满宽正文行仍在正文流（桥接区允许图文重复、不允许丢失；Go 讽刺框下两行）（20261105：趣闻框下 Glider 段落以真实文本回流，第15页实证）
+
+### epub 源（第五前端，重整路线；夹具行为测试全绿，真机抽验待验）
+
+- [ ] 合法 EPUB2/3 均可转换（ncx-only 老书走 toc.ncx；EPUB3 走 nav.xhtml）——夹具层已绿，真机待验
+- [ ] 源样式/字体不残留（统一 base.css 主题 + TransEpub 字体管线；脏 CSS 样书的内联 style / `<style>` 块 / 事件属性不出现）
+- [ ] 跨章链接跳转正确（源内 `ch2.xhtml#sec` → 产物书内锚点）；图片（含 SVG 包裹图像）嵌入显示
+- [ ] DRM 书显式拒绝（报错含 DRM，退出码 2，同 pdf 扫描版口径），不解不试
+- [ ] 单章损坏 warning 跳过后其余章完好；linear="no" 条目不进正文
+- [ ] 真机（Koodo）：目录层级 = 源 nav 嵌套；标题/代码块/图片渲染正常（待实书轮执行）
 
 ### 元数据与基础
 

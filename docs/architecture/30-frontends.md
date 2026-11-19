@@ -113,9 +113,17 @@ walk 命中恰好一个 `.pdf` → `kind: "pdf"`，outline = 书签树（`Docume
 
 HTML 输出契约：`<h1..h3 id>`（slug 去重同算法）/ `<p>` / `<pre><code>` / `<img src>`（assets Path 键）/ `<a href>`（URI 原样；GoTo 解析成书内 `#slug`，失败纯文本 + warning）。单页提取失败 → warning 跳页继续。与 pass 链的配合：highlight pass 只碰 `language-X` 类（pdf 代码块无语言标注，静默跳过）；link-rewrite 只见 URI 与 `#anchor`，Path 世界既有语义自然兼容。
 
-## epub 前端（2026-11-19 实施）
+## epub 前端（2026-11-19 实施落地）
 
-EPUB → BookDraft 重整（reflowable-only 第一档："半成品 EPUB 进、干净 EPUB3 出"）。契约与阈值口径在 10-contracts.md「epub 前端」，本节记实现形态。代码 `frontends/epub/` 子模块：`container.rs`（zip 准入/兜底双层安全 + encryption 判定）、`opf.rs`（quick-xml 解析 package：manifest/spine/dc:*）、`toc.rs`（nav XHTML / ncx 双解析）、`clean.rs`（body 抽取 + 属性清洗 + XML 安全序列化）。`Chapter.source` 与资产键统一用 zip 内部路径编址——link-rewrite Path 世界语义零改动。模块内容随实施充实。
+EPUB → BookDraft 重整（reflowable-only 第一档："半成品 EPUB 进、干净 EPUB3 出"）。契约与阈值口径在 10-contracts.md「epub 前端」，本节记实现形态。代码 `frontends/epub/` 五模块：`container.rs`（zip 准入/兜底双层：条目名 RelPath 化防穿越、条目数 ≤4096、声明解压总量 ≤256MiB、流式累计限额读后复核——重复条目名由 zip 7.x IndexMap 解析层去重不设防；encryption 判定：spine 内容文档被非字体算法加密 → 致命轨，字体混淆条目跳过）、`opf.rs`（quick-xml 解析 OPF2/OPF3 同形结构：manifest/spine/dc:*/封面两代惯例 + container.xml rootfile + encryption.xml）、`toc.rs`（EPUB3 nav.xhtml 走 scraper 容错 / EPUB2 ncx 走 quick-xml，嵌套不拍平）、`clean.rs`（body 抽取 + 全丢清洗：style/on*/epub:type 剥除——epub:type 不按 local 剥否则误杀 `<ol type="a">`；BOM 嗅探解码 UTF-8/UTF-16）、`mod.rs`（EpubFrontend 编排）。
+
+### 编址与链接（实测结论）
+
+`Chapter.source` 与资产键统一 zip 内部路径编址——跨章引用/锚点经 link-rewrite Path 世界语义零改动解析（`Text/ch2.xhtml#sec` → 书内 `ch00002.xhtml#sec`）。实测需扩一处：svg `<image href>` 不在 `img[src]`/`source[src]` 面内，link-rewrite 已扩（缺失降级剥 href——svg 内容模型不吃文本占位）。**序列化层两处连带**（都由 epubcheck 门实证后修）：dom.rs 外来命名空间就地声明 xmlns（跳过 html5ever 空-prefix 的源 xmlns 属性，否则 `:xmlns` 非法形态 RSC-016）；writer 章条目按内容推断 `properties="svg"/"mathml"`（OPF-014）。
+
+### 资产与章题
+
+资产**引用驱动**登记（img src / svg image href → zip 提取字节 → Owned；css/字体全丢口径不登记；缺失 → Missing + warning）。封面 = manifest cover-image 属性（EPUB3）> `<meta name="cover">`（EPUB2）。章题链 = toc 条目 > 章 XHTML 首个 h1 > 文件名 stem；`linear="no"` spine 条目跳过 + 汇总 warning；dc:* 元数据源内优先、配置兜底。dogfood：六本自产 golden 产物喂回转出全部成功（behavior dogfood 测试钉）。夹具 18 本入库 `fixtures/epub/`（gen-epub-fixtures.py），golden 第 7 本 epub.epub，epubcheck 七本全绿。
 
 ## 前端选择协调
 

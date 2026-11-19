@@ -6,7 +6,8 @@
 
 | 脚本 | 用途 | 用法 |
 |---|---|---|
-| [epubcheck.sh](epubcheck.sh) | 下载/复用 epubcheck 5.2.1，校验三个 golden epub（产物验收·档一） | `bash scripts/epubcheck.sh`（依赖 java；`EPUBCHECK_JAR` 可指定本地 jar） |
+| [gen-epub-fixtures.py](gen-epub-fixtures.py) | 再生成 epub 前端 fixture epub 语料（fixtures/epub/ 18 本：golden 样书/ep2 ncx-only/DRM/字体混淆/zip 毒例组 slip·dup·toomany·bomb·truncated·no-container·no-opf·no-spine·missing-chapter·all-missing·missing-asset·linear + multi 负例；固定 date_time/create_system，产物一次性入库钉字节，跨 zlib 版本再生可能漂移需 diff 人工审） | `uv run --no-project python scripts/gen-epub-fixtures.py`（一次性/再生成，非门禁；纯标准库无第三方依赖；bomb 300MiB 零压缩） |
+| [epubcheck.sh](epubcheck.sh) | 下载/复用 epubcheck 5.2.1，校验全部 golden epub——当前七本（产物验收·档一） | `bash scripts/epubcheck.sh`（依赖 java；`EPUBCHECK_JAR` 可指定本地 jar） |
 | [mutool-smoke.sh](mutool-smoke.sh) | MuPDF 引擎渲染冒烟门（产物验收·引擎档）：对 golden 5 本渲染前 N 页并断言每页非空白，只验可渲染性不验视觉保真 | `bash scripts/mutool-smoke.sh`（依赖 mutool，Debian/Ubuntu/WSL: `apt install mupdf-tools`；未装时 SKIP 退 0；`MUTOOL_SMOKE_PAGES`/`MUTOOL_SMOKE_BLANK_RATIO` 可调） |
 | [cdp-driver.mjs](cdp-driver.mjs) | 最小 CDP 客户端（http 拿 targets + 手写 WebSocket 帧），驱动带 `--remote-debugging-port` 的 Electron 阅读器做真机抽验 | `import { httpGetJson, connect } from "./cdp-driver.mjs"`（2026-10-26 自 tmp 探针按三次法则固化） |
 | [koodo-scan.mjs](koodo-scan.mjs) | Koodo Reader 真机抽验扫描：重启 Koodo → 命令行开书 → 翻页收集章节标题/文本/pre 计数 + 截图 | `node scripts/koodo-scan.mjs <epub绝对路径> <截图前缀> [翻页次数]`（EXE 常量按本机 Koodo 安装位置调整；截图落 tmp/koodo/） |
