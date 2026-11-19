@@ -279,9 +279,14 @@ fn render_opf(
 
     for chapter in &book.chapters {
         let id = chapter_item_id(chapter.id);
+        // 章内容含内联 SVG/MathML 时 manifest 必须声明对应 properties，
+        // 否则 epubcheck OPF-014（epub 前端 SVG 实测补，2026-11-20；
+        // md/web/pdf 三世界不产外来元素，检测零命中零影响）
+        let props = chapter_properties(&chapter.html);
         manifest.push_str(&format!(
-            "    <item id=\"{id}\" href=\"Text/{}\" media-type=\"application/xhtml+xml\"/>\n",
-            paths::chapter_file_name(chapter.id)
+            "    <item id=\"{id}\" href=\"Text/{}\" media-type=\"application/xhtml+xml\"{}/>\n",
+            paths::chapter_file_name(chapter.id),
+            props,
         ));
         spine.push_str(&format!("    <itemref idref=\"{id}\"/>\n"));
     }
@@ -423,6 +428,20 @@ fn chapter_item_id(id: ChapterId) -> String {
     paths::chapter_file_name(id)
         .trim_end_matches(".xhtml")
         .to_string()
+}
+
+/// 章 manifest 条目的 properties（内联 SVG/MathML 声明义务，OPF-014）。
+/// 在序列化后的 HTML 字符串上做包含检测即可：正文转义后 `<svg` 只会以
+/// `&lt;svg` 形态出现在代码块/属性里，不会误命中。
+fn chapter_properties(html: &str) -> String {
+    let svg = html.contains("<svg");
+    let mathml = html.contains("<math");
+    match (svg, mathml) {
+        (true, true) => " properties=\"svg mathml\"".to_string(),
+        (true, false) => " properties=\"svg\"".to_string(),
+        (false, true) => " properties=\"mathml\"".to_string(),
+        (false, false) => String::new(),
+    }
 }
 
 /// zip 路径 → OPF 内 href（去掉 `OEBPS/` 前缀）。

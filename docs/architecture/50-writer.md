@@ -5,7 +5,7 @@ summary: "trans-epub EPUB3 写出器设计：BookDraft→字节、产出物结�
 tags: [trans-epub, architecture, writer, epub3, css, theme]
 contains: [design]
 created: 2026-10-24
-updated: 2026-10-31
+updated: 2026-11-20
 related: ["../requirements.md", "10-contracts.md", "20-core.md"]
 authoring_mode: ai_generated
 ---
@@ -40,7 +40,7 @@ authoring_mode: ai_generated
 mimetype                        # application/epub+zip（首个条目、不压缩）
 META-INF/container.xml
 OEBPS/
-├── content.opf                 # 元数据 + manifest + spine（= chapters 顺序）+ guide（EPUB2 legacy 快跳转）
+├── content.opf                 # 元数据 + manifest + spine（= chapters 顺序）+ guide（EPUB2 legacy 快跳转）；章条目按内容推断 properties（含内联 SVG/MathML 时声明 svg/mathml，OPF-014，2026-11-20 增——epub 前端 SVG 实测补）
 ├── nav.xhtml                   # 嵌套目录（toc 树原样映射，不拍平）+ landmarks nav（hidden）
 ├── Text/ch00001.xhtml…         # 一章一文件，按 spine 序命名
 │   └── font-license.xhtml      # 字体许可页（仅内嵌带许可字体时，spine 末尾）

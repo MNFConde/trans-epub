@@ -3,7 +3,7 @@
 //! probe 只做识别与章节清单（Outline），不做内容转换——dry-run、GUI
 //! 结构预览、服务的"先确认目录再出书"都只消费 Outline；load 才产出
 //! 完整 BookDraft。前端优先级 = Converter 注册顺序（默认
-//! mdbook → md → web），多命中取第一个，其余作为信息呈现。
+//! mdbook → md → web → pdf → epub），多命中取第一个，其余作为信息呈现。
 
 use std::sync::Arc;
 

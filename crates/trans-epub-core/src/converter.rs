@@ -17,6 +17,7 @@ use trans_epub_contract::source::{Fetcher, Source};
 use trans_epub_contract::writer::{BuildOutput, BuildReport, BuildStats, PassTiming, Writer};
 
 use crate::dom::BookDom;
+use crate::frontends::epub::EpubFrontend;
 use crate::frontends::md::MdFrontend;
 use crate::frontends::mdbook::MdbookFrontend;
 use crate::frontends::pdf::PdfFrontend;
@@ -32,7 +33,7 @@ pub struct Io {
 }
 
 pub struct Converter {
-    /// 注册顺序 = probe 优先级（默认 mdbook → md → web；web 只吃 Pages 源）。
+    /// 注册顺序 = probe 优先级（默认 mdbook → md → web → pdf → epub）。
     frontends: Vec<Box<dyn Frontend>>,
     /// 顺序 = 执行顺序（顺序契约见 20-core.md 的表）。
     passes: Vec<Box<dyn Pass>>,
@@ -49,7 +50,7 @@ impl Default for Converter {
 }
 
 impl Converter {
-    /// 默认装配：mdbook → md → web → pdf 前端 + 标准 pass 链 + epub3 writer。
+    /// 默认装配：mdbook → md → web → pdf → epub 前端 + 标准 pass 链 + epub3 writer。
     pub fn new() -> Self {
         Self {
             frontends: vec![
@@ -57,6 +58,7 @@ impl Converter {
                 Box::new(MdFrontend),
                 Box::new(WebFrontend),
                 Box::new(PdfFrontend),
+                Box::new(EpubFrontend),
             ],
             passes: vec![
                 Box::new(AssetResolve),
@@ -123,7 +125,7 @@ impl Converter {
             .collect::<Vec<_>>();
         let Some((frontend, _)) = matched.first() else {
             return Err(BuildError::Source(
-                "no frontend matched the input (mdbook / loose markdown / static site / pdf supported)"
+                "no frontend matched the input (mdbook / loose markdown / static site / pdf / epub supported)"
                     .into(),
             ));
         };

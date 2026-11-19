@@ -11,6 +11,9 @@
 //! - `img[src]` / `source[src]`：命中就绪资产 → 改写；否则整体替换为
 //!   alt 文本占位（EPUB 不抓远程资源，悬空 src 过不了 epubcheck）。
 //!   `img` 无 alt 时补 `alt=""`（epubcheck 无障碍要求）。
+//! - `image[href]`（SVG 包裹图像，2026-11-19 增）：epub 前端实测补面——
+//!   命中资产改写 href；缺失降级为**剥 href**（`<image>` 无 href 合法，
+//!   文本占位在 svg 内容模型内不合法，与 img 分轨）。
 //!
 //! 路径规则来自 [`crate::writer::paths`]（与 writer 同源，改命名只动一处）。
 //! 绝对/`data:` URL 与前端登记口径一致：两侧都 `Url::parse` / `Url::join`
@@ -147,7 +150,11 @@ impl Pass for LinkRewrite {
             }
 
             for img_id in dom::select_ids(html, sel_media()) {
-                let Some(src) = dom::get_attr(html, img_id, "src") else {
+                let is_svg_image = dom::tag_name(html, img_id).as_deref() == Some("image");
+                // svg <image> 用 href（svg2）/xlink:href（遗留），img/source 用 src
+                let src = dom::get_attr(html, img_id, "src")
+                    .or_else(|| dom::get_attr(html, img_id, "href"));
+                let Some(src) = src else {
                     continue;
                 };
                 let alt = dom::get_attr(html, img_id, "alt");
@@ -158,8 +165,17 @@ impl Pass for LinkRewrite {
                     continue;
                 };
                 if let Some(asset) = assigned.get(&key) {
-                    dom::set_attr(html, img_id, "src", &asset.href);
+                    let attr = if is_svg_image { "href" } else { "src" };
+                    dom::set_attr(html, img_id, attr, &asset.href);
                     ctx.stats.links_rewritten += 1;
+                } else if is_svg_image {
+                    ctx.reporter.report(Warning::new(
+                        WarningCode::LinkUnresolved,
+                        Some(chapter_source.clone()),
+                        format!("image not embedded: {src}"),
+                    ));
+                    dom::remove_attr(html, img_id, "href");
+                    ctx.stats.links_unresolved += 1;
                 } else {
                     let label = alt.unwrap_or_else(|| src.clone());
                     ctx.reporter.report(Warning::new(
@@ -205,7 +221,7 @@ fn sel_links() -> &'static Selector {
 
 fn sel_media() -> &'static Selector {
     static S: OnceLock<Selector> = OnceLock::new();
-    S.get_or_init(|| dom::selector("img[src], source[src]"))
+    S.get_or_init(|| dom::selector("img[src], source[src], image[href]"))
 }
 
 /// 引用解析结论：书内候选 / 外部（原样保留）/ 无法解析（原样保留）。

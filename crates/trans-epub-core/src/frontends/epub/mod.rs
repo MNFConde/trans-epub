@@ -44,8 +44,10 @@ impl Frontend for EpubFrontend {
         };
         let key = SourceKey::Path(rel.clone());
         let Ok(mut container) = EpubContainer::open(bytes) else {
-            // zip 整体不可读 → 条目不可知 → 不是 EPUB（双判据不满足）
-            return Probe::NoMatch;
+            // 容器不可读（畸形/配额违例）→ 认（.epub 扩展是强信号，pdf
+            // 前端"打不开仍认"同款），具体死因由 load 致命轨给出——probe
+            // 若在此 NoMatch，"无前端命中"会把死因吞掉
+            return degraded_outline(&rel, &key, "zip 容器不可读（probe 预览降级）");
         };
         let container_rel = RelPath::new(CONTAINER_XML).expect("const path valid");
         let opf_rel = container
@@ -55,7 +57,9 @@ impl Frontend for EpubFrontend {
             .and_then(|h| RelPath::new(&h).ok());
         let Some(opf_rel) = opf_rel else {
             if !container.contains(&container_rel) {
-                return Probe::NoMatch; // 条目缺失 → 不是 EPUB
+                // zip 可读但无 container.xml → 不是 EPUB（双判据不满足），
+                // 这是唯一落 NoMatch 的分支
+                return Probe::NoMatch;
             }
             // 条目在但解析不出 rootfile → 认（扩展名 + 实证成立），load 给致命轨
             return degraded_outline(
@@ -99,8 +103,15 @@ impl Frontend for EpubFrontend {
             .ok_or_else(|| {
                 BuildError::Source("epub container.xml 缺失或无法解析出 rootfile".into())
             })?;
-        let opf_bytes = container.read(&opf_rel)?;
-        let pkg = opf::parse(&opf_bytes)?;
+        let pkg = container
+            .read(&opf_rel)
+            .and_then(|b| opf::parse(&b))
+            .map_err(|e| {
+                BuildError::Source(format!(
+                    "epub OPF（{}）缺失或无法解析: {e}",
+                    opf_rel.as_str()
+                ))
+            })?;
         if pkg.items.is_empty() || pkg.spine.is_empty() {
             return Err(BuildError::Source("epub manifest 或 spine 为空".into()));
         }

@@ -5,7 +5,7 @@ summary: "trans-epub-core 转换内核设计：Converter 门面 API 与装配扩
 tags: [trans-epub, architecture, core, pipeline, pass, dom, determinism]
 contains: [design]
 created: 2026-10-24
-updated: 2026-10-29
+updated: 2026-11-20
 related: ["../requirements.md", "10-contracts.md"]
 authoring_mode: ai_generated
 ---
@@ -131,7 +131,7 @@ EPUB 内部路径规则（章节文件名 `Text/ch00001.xhtml`、资产按类型
 ### DOM 策略
 
 - 解析器：scraper 0.29（html5ever 0.40 + ego-tree 0.11；启用 `deterministic` feature，属性序稳定）。变更走 ego-tree 的 `append_subtree`/`append_id`/`detach` 与 scraper `Element.attrs`（pub），全部封装在 dom.rs，scraper 类型不出此边界。
-- 序列化是**自实现的 XML 安全输出**：EPUB3 内容文档是 XHTML，[【已否决】 html5ever 自带的 HTML 序列化](#html5ever-序列化被否决)（`<br>` 不自闭合，XHTML 不可用）——dom.rs 负责 void 元素自闭合、文本/属性转义；注释与 script/style/noscript/template 一律丢弃（输出格式约束，不是通用 HTML 处理）。归一化由 golden 锁定，不追求与源字节一致。
+- 序列化是**自实现的 XML 安全输出**：EPUB3 内容文档是 XHTML，[【已否决】 html5ever 自带的 HTML 序列化](#html5ever-序列化被否决)（`<br>` 不自闭合，XHTML 不可用）——dom.rs 负责 void 元素自闭合、文本/属性转义；注释与 script/style/noscript/template 一律丢弃（输出格式约束，不是通用 HTML 处理）。**外来命名空间就地声明**（2026-11-20 增，epub 前端 SVG 实测补）：svg/mathml 元素序列化时在该元素上写 `xmlns`（属性带 xlink 前缀时补 `xmlns:xlink`）——XML 里无声明的 `<svg>` 是未定义元素（epubcheck RSC-005 实证）；md/web/pdf 三世界不产外来元素，既有 golden 零影响。归一化由 golden 锁定，不追求与源字节一致。
 - 前端产出 HTML 字符串进 IR，pipeline 再解析——**字符串边界**刻意保留：comrak 升级、scraper 升级互不波及，前端与 pass 解耦。
 - md 前端经 comrak 渲染 HTML 时**不做**高亮/链接处理（义务清单第 6 条），保证三种来源进 pipeline 时同型。
 

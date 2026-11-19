@@ -4,8 +4,9 @@
 //! 信任边界外包给 mutool / scraper）：
 //!
 //! - **准入层**（open，事前）：central directory 元数据校验——条目名过
-//!   [`RelPath`] 校验（zip-slip 防穿越）、条目数上限、声明解压总量上限、
-//!   条目名去重（防名字混淆）。违例即致命轨，不做容错降级。
+//!   [`RelPath`] 校验（zip-slip 防穿越）、条目数上限、声明解压总量上限
+//!   （重复条目名由 zip crate IndexMap 解析层去重，不再设防）。违例即
+//!   致命轨，不做容错降级。
 //! - **兜底层**（read，事中）：流式解压逐条目累计限额，读后按实际字节
 //!   复核——central directory 的声明本身不可信，声明与实际两级都查
 //!   （谎报 sizes 的压缩炸弹在准入层过得了、在这里拦下）。
@@ -126,12 +127,9 @@ impl EpubContainer {
             let rel = RelPath::new(&name).map_err(|e| {
                 BuildError::Source(format!("epub 条目名非法（防穿越拒绝）: {name:?}: {e}"))
             })?;
-            if index.contains_key(&rel) {
-                return Err(BuildError::Source(format!(
-                    "epub 条目名重复: {}",
-                    rel.as_str()
-                )));
-            }
+            // 重复条目名不再设防：zip crate 7.x 的 central directory 以
+            // 名字为键（IndexMap）解析即去重，名字混淆面在 crate 层消化
+            //（dup.epub 毒例实测；2026-11-19）
             declared_total += file.size();
             if declared_total > max_total {
                 return Err(BuildError::Source(format!(

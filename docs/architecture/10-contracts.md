@@ -5,7 +5,7 @@ summary: "trans-epub 公共契约：输入源两形态（Vfs/Pages）、前端 t
 tags: [trans-epub, architecture, contract, ir, source, frontend-trait]
 contains: [design, contract]
 created: 2026-10-24
-updated: 2026-11-19
+updated: 2026-11-20
 related: ["../requirements.md", "00-overview.md"]
 authoring_mode: ai_generated
 ---
@@ -160,9 +160,9 @@ pub type DiagSink = std::sync::Arc<dyn Fn(&str) + Send + Sync>;
 - **范围（拍板 2026-11-13）**：第一档只吃 reflowable（EPUB3 为主，兼容读 EPUB2）；fixed-layout / media-overlays / scripted / 远程资源为非目标；截图降级不进第一档——"重整"对 fixed-layout 无从谈起，语义上属另一产品。
 - **清洗（拍板 2026-11-13，清单 2026-11-19 落地）**：全丢口径——源内嵌 `<style>`、排版属性、字体全部弃用，统一 base.css 主题 + TransEpub 字体管线（**产物即排版权威**）；语义白名单（epub:type 类信号保、排版类丢）留作后续演进，不进第一档。实施清单：只取内容文档 `<body>` 子节点进章 HTML（head 整体不进）；逐元素剥 `style` 属性、`on*` 事件属性、`epub:type`；script/style/noscript/template 由 dom.rs 序列化单点丢弃（既有规则，不另做一遍）；CSS/字体条目**不登记资产**（全丢）。
 - **解析（拍板 2026-11-13，分工 2026-11-19 定稿）**：XHTML 经 html5ever 容错解析直进 `Chapter.html`，**不设 md 中间态**——html→md 往返是有损转换（复杂表格/脚注语义/SVG 降级），且最终 HTML 受 comrak 方言表达力上限约束，对"编程文档保真"净损失；web 前端"HTML 直进 IR"为既有先例。**结构 XML 与内容 XHTML 分工**：container.xml / OPF package / ncx / encryption.xml 走 `quick-xml`（纯 Rust、musl 兼容；html5ever 是 HTML 解析器，XML 自闭合 `<item/>` 的斜杠会被吞掉致 manifest/spine 嵌套错乱，不可用于包文档）；nav.xhtml 是 XHTML，与内容文档同走 html5ever。SVG/MathML 在容错解析下的存活属实施时实测项。
-- **编址（2026-11-19 定稿）**：`Chapter.source` 与资产键统一使用 **zip 内部路径**编址空间（`Text/ch1.xhtml`、`Images/a.png` 等，经 RelPath 校验）——章节间相对引用以章节 source 所在目录为基解析（refs.rs `resolve_rel` 共用），link-rewrite Path 世界语义零改动解析跨章引用与锚点，不需扩展。
-- **输入安全（zip 面首次由自有代码承接；数值 2026-11-19 定稿）**：zip crate（纯 Rust、musl 兼容）+ 准入/兜底双层——事前 central directory 校验（条目名过 RelPath 校验防穿越、条目数 ≤ 4096、声明解压总量 ≤ 256 MiB）+ 事中流式解压累计限额（同额度实时累计；central directory 是不可信声明，两层缺一不可）；任一超限 → 致命轨。数值先默认后实测定标；zip-slip / 压缩炸弹 / 畸形容器入毒夹具语料（仓库无常设 fuzz 目录，毒夹具即常设语料形态）。
-- **probe / load（2026-11-19 细化）**：Vfs 内恰好一个 `.epub` + container.xml 实证双判据（不得见 zip 即认）——zip 内存在 `META-INF/container.xml` 条目才认；条目缺失 → 不是 EPUB，NoMatch；条目存在但解析失败 → 仍 Matched + StructureAmbiguous 预览降级（load 给致命轨）。spine 顺序即书序（`linear="no"` 条目跳过 + 汇总 warning——非正文流语义）；nav（EPUB3）/ ncx（EPUB2）双 toc 解析；章题链 = toc 条目 > 章 XHTML 首个 h1 > 文件名 stem；dc:* 元数据走既有"源内优先"契约（dc:title/creator/language/description 非空优先、配置兜底）；封面 = manifest `properties` 含 cover-image（EPUB3）或 `<meta name="cover">`（EPUB2）。
+- **编址（2026-11-19 定稿）**：`Chapter.source` 与资产键统一使用 **zip 内部路径**编址空间（`Text/ch1.xhtml`、`Images/a.png` 等，经 RelPath 校验）——章节间相对引用以章节 source 所在目录为基解析（refs.rs `resolve_rel` 共用），link-rewrite Path 世界语义零改动解析跨章引用与锚点。**实测补一处（2026-11-19，"跨章锚点是否需扩展"的实测答案）**：SVG 包裹图像 `<image href>` 不在 link-rewrite 既有 `img[src]`/`source[src]` 面内，已扩——命中资产照常改写 href；缺失降级为**剥 href**（`<image>` 无 href 合法；文本占位在 svg 内不合法，与 img 分轨）。
+- **输入安全（zip 面首次由自有代码承接；数值 2026-11-19 定稿）**：zip crate（纯 Rust、musl 兼容）+ 准入/兜底双层——事前 central directory 校验（条目名过 RelPath 校验防穿越、条目数 ≤ 4096、声明解压总量 ≤ 256 MiB）+ 事中流式解压累计限额（同额度实时累计；central directory 是不可信声明，两层缺一不可）；任一超限 → 致命轨。**重复条目名不设防**（2026-11-19 实测：zip 7.x central directory 以名字为键 IndexMap，解析即去重，名字混淆面已被 crate 消化）。数值先默认后实测定标；zip-slip / 压缩炸弹 / 畸形容器入毒夹具语料（仓库无常设 fuzz 目录，毒夹具即常设语料形态）。
+- **probe / load（2026-11-19 细化）**：Vfs 内恰好一个 `.epub` + container.xml 实证双判据（不得见 zip 即认）。probe 判定细则：zip 容器整体不可读（畸形/配额违例）→ 仍 Matched + StructureAmbiguous 预览降级（`.epub` 扩展是强信号，具体死因由 load 致命轨给出——pdf 前端"打不开仍认"同款，诊断体验优先）；container.xml 条目缺失（zip 可读）→ 不是 EPUB，NoMatch；条目在但解析失败 → Matched + 降级预览。spine 顺序即书序（`linear="no"` 条目跳过 + 汇总 warning——非正文流语义）；nav（EPUB3）/ ncx（EPUB2）双 toc 解析；章题链 = toc 条目 > 章 XHTML 首个 h1 > 文件名 stem；dc:* 元数据走既有"源内优先"契约（dc:title/creator/language/description 非空优先、配置兜底）；封面 = manifest `properties` 含 cover-image（EPUB3）或 `<meta name="cover">`（EPUB2）。
 - **失败双轨（2026-11-19 细化 DRM 判据）**：DRM = **spine 内容文档被加密**（encryption.xml 的 EncryptedData 覆盖任一 spine 条目，且算法非字体混淆）→ 致命轨（同扫描版 PDF 口径，不解不试）；仅字体混淆条目（IDPF/Adobe font algo）→ 该资产不登记继续（全丢口径本就弃用源字体）；其余加密非内容资源 → `AssetData::Missing` + warning。spine 空 / container.xml 指向的 OPF 缺失 → 致命轨；**manifest 声明了但 zip 无字节**的资源 → `AssetData::Missing` + warning（与结构缺失分轨）；单章解析失败 → warning 跳过（义务 5）。
 - **WarningCode 扩码（2026-11-19，只增不改语义）**：`epub-chapter-skipped`（单章解析失败跳过汇总）/ `epub-asset-missing`（manifest 声明但 zip 无字节或被加密的资源）/ `epub-linear-skipped`（linear="no" 条目跳过汇总）。容器与配额违例、DRM、结构缺失走致命轨不是 warning。
 - **验收依据**：毒夹具（合法 EPUB2/3、脏 CSS、ncx-only、DRM、畸形 zip、SVG 包裹图像、炸弹负例）+ golden 第 7 本 + epubcheck 门；实书取证修复轮照 pdf 轮方法论（真实 EPUB 脏度必超夹具预期）。

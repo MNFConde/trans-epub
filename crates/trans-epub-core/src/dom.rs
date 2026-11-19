@@ -35,6 +35,16 @@ const VOID_ELEMENTS: &[&str] = &[
 /// 源文档——输出格式约束，不是通用 HTML 处理。
 const DROPPED_ELEMENTS: &[&str] = &["script", "style", "noscript", "template"];
 
+/// 外来命名空间（就地 xmlns 声明用；2026-11-20 增）：EPUB XHTML 是 XML，
+/// html5ever 保留了 svg/mathml 的命名空间但自定义序列化必须显式写
+/// xmlns，否则 `<svg>` 是未声明元素（epubcheck RSC-005 实证）。
+const SVG_NS: &str = "http://www.w3.org/2000/svg";
+const MATHML_NS: &str = "http://www.w3.org/1998/Math/MathML";
+const XLINK_NS: &str = "http://www.w3.org/1999/xlink";
+/// xmlns 声明类属性所在的命名空间（跳过直写——html5ever 把源里的
+/// xmlns 属性存成空 prefix，直写会产出 `:xmlns` 非法形态）。
+const XMLNS_NS: &str = "http://www.w3.org/2000/xmlns/";
+
 /// 单章的 DOM 形态。
 pub struct ChapterDom {
     pub id: ChapterId,
@@ -366,7 +376,33 @@ fn serialize_node(node: NodeRef<'_, Node>, out: &mut String) {
             }
             out.push('<');
             write_qual_name(out, &el.name);
+            let foreign_ns = match el.name.ns.as_ref() {
+                SVG_NS => Some(SVG_NS),
+                MATHML_NS => Some(MATHML_NS),
+                _ => None,
+            };
+            if let Some(ns) = foreign_ns {
+                out.push_str(" xmlns=\"");
+                out.push_str(ns);
+                out.push('"');
+                // 属性带 xlink 前缀时补声明（Calibre 类工具惯用 xlink:href）
+                if el
+                    .attrs
+                    .iter()
+                    .any(|(k, _)| k.prefix.as_deref() == Some("xlink"))
+                {
+                    out.push_str(" xmlns:xlink=\"");
+                    out.push_str(XLINK_NS);
+                    out.push('"');
+                }
+            }
             for (k, v) in el.attrs.iter() {
+                // xmlns 声明类属性跳过：外来元素的 xmlns 由上方就地声明
+                // 统一输出（源里的 xmlns 直写会变成 ":xmlns" 非法形态）
+                let attr_ns: &str = k.ns.as_ref();
+                if attr_ns == XMLNS_NS {
+                    continue;
+                }
                 out.push(' ');
                 write_qual_name(out, k);
                 out.push_str("=\"");
@@ -437,6 +473,42 @@ mod tests {
             r#"<p>a &amp; b <span data-x="1">c</span><br />done</p>"#
         );
         assert!(!out.contains("script") && !out.contains("gone"));
+    }
+
+    #[test]
+    fn foreign_namespace_elements_declare_xmlns_in_place() {
+        // svg/mathml 序列化必须就地声明 xmlns（XML 未声明元素 = epubcheck
+        // RSC-005；epub 前端 SVG 实测补，2026-11-20）
+        let html = Html::parse_fragment(
+            "<svg width=\"8\"><image href=\"a.svg\"/></svg><math><mi>x</mi></math>",
+        );
+        let out = serialize_fragment(&html);
+        assert!(
+            out.contains(r#"<svg xmlns="http://www.w3.org/2000/svg""#),
+            "{out}"
+        );
+        assert!(
+            out.contains(r#"<math xmlns="http://www.w3.org/1998/Math/MathML""#),
+            "{out}"
+        );
+        // xlink 前缀属性触发 xmlns:xlink 声明
+        let html = Html::parse_fragment("<svg><image xlink:href=\"a.svg\"/></svg>");
+        let out = serialize_fragment(&html);
+        assert!(
+            out.contains(r#"xmlns:xlink="http://www.w3.org/1999/xlink""#),
+            "{out}"
+        );
+        // 源里自带的 xmlns 属性被跳过（html5ever 空 prefix 直写 = ":xmlns"
+        // 非法形态），声明只由序列化器输出一次
+        let html = Html::parse_fragment(
+            r#"<svg xmlns="http://www.w3.org/2000/svg"><image xmlns="http://www.w3.org/2000/svg" href="a.svg"/></svg>"#,
+        );
+        let out = serialize_fragment(&html);
+        assert!(!out.contains(":xmlns"), "{out}");
+        assert_eq!(out.matches("xmlns").count(), 2, "{out}");
+        // 普通元素不受影响
+        let html = Html::parse_fragment("<p>plain</p>");
+        assert_eq!(serialize_fragment(&html), "<p>plain</p>");
     }
 
     #[test]
