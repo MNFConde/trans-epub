@@ -1,11 +1,11 @@
 ---
 type: architecture
 status: active
-summary: "trans-epub 公共契约：输入源两形态（Vfs/Pages）、前端 trait（probe/load 分离）与前端义务清单、pdf 前端设计要点、IR 枢轴 BookDraft 及其不变量、SourceKey 规范化、输出（Writer/BuildOutput/BuildReport）与 EPUB 输出增强三件、错误双轨与故障上报三接收点、进度与取消、ResolvedConfig；契约 crate 的归属判据与稳定性变更流程"
+summary: "trans-epub 公共契约：输入源两形态（Vfs/Pages）、前端 trait（probe/load 分离）与前端义务清单、pdf 前端设计要点、epub 前端评估口径（2026-11-13 定稿未实施）、IR 枢轴 BookDraft 及其不变量、SourceKey 规范化、输出（Writer/BuildOutput/BuildReport）与 EPUB 输出增强三件、错误双轨与故障上报三接收点、进度与取消、ResolvedConfig；契约 crate 的归属判据与稳定性变更流程"
 tags: [trans-epub, architecture, contract, ir, source, frontend-trait]
 contains: [design, contract]
 created: 2026-10-24
-updated: 2026-11-02
+updated: 2026-11-13
 related: ["../requirements.md", "00-overview.md"]
 authoring_mode: ai_generated
 ---
@@ -152,6 +152,18 @@ pub type DiagSink = std::sync::Arc<dyn Fn(&str) + Send + Sync>;
 - **确定性**：同一 PDF 字节 → 同一 EPUB 字节。全部判定在固定序结构上（BTreeMap / 排序向量），浮点比较一律 `total_cmp` + 固定阈值；golden 书不设重渲染区域（位图路径由行为测试盖，规避跨平台光栅化字节差进 golden）。
 - **WarningCode 扩码（6，只增不改）**：`pdf-garbled-text`（2026-11-01 语义细化为剔除制，码名不变）/ `pdf-table-skipped` / `pdf-vector-rasterized` / `pdf-noise-stripped` / `pdf-link-degraded` / `pdf-decor-skipped`（非内容图形/图片剔除汇总——装饰区域、实心文字框、边框壳、被完全包含的稀疏重叠区域、近全浅色图像块、微型与条带位图；2026-11-01/11-02 语义两度扩展，码名不变）；扫描版拒绝走致命轨不是 warning。每个启发式至少一条测试；fixture PDF 语料入库 `fixtures/pdf/`（生成脚本 `scripts/gen-pdf-fixtures.py`，reportlab invariant 模式）。
 - **义务清单执行差异**：干净 HTML 天然成立（重排产物）；heading id 走 slug 去重同算法；单页提取失败 → warning 跳过该页继续（义务 5）。
+
+### epub 前端（2026-11-13 评估定稿；暂缓待排期，未实施）
+
+输入侧第五前端（规划）：EPUB → BookDraft **重整路线**——"半成品 EPUB 进、干净 EPUB3 出"，pass 链与 writer 零改动复用。本节钉**排期实现时**的口径基线：评估结论非既成事实，实施时按此定稿，偏差须先改本节再动代码。
+
+- **范围（拍板）**：第一档只吃 reflowable（EPUB3 为主，兼容读 EPUB2）；fixed-layout / media-overlays / scripted / 远程资源为非目标；截图降级不进第一档——"重整"对 fixed-layout 无从谈起，语义上属另一产品。
+- **清洗（拍板）**：全丢口径——源内嵌 `<style>`、排版属性、字体全部弃用，统一 base.css 主题 + TransEpub 字体管线（**产物即排版权威**）；语义白名单（epub:type 类信号保、排版类丢）留作后续演进，不进第一档。
+- **解析（拍板）**：XHTML 经 html5ever 容错解析直进 `Chapter.html`，**不设 md 中间态**——html→md 往返是有损转换（复杂表格/脚注语义/SVG 降级），且最终 HTML 受 comrak 方言表达力上限约束，对"编程文档保真"净损失；web 前端"HTML 直进 IR"为既有先例。SVG/MathML 在容错解析下的存活属实施时实测项。
+- **输入安全（zip 面首次由自有代码承接）**：zip crate（纯 Rust、musl 兼容）+ 准入/兜底双层——事前 central directory 元数据校验（enclosed_name 防路径穿越、条目数与声明解压总量上限）+ 事中流式解压累计限额（central directory 是不可信声明，两层缺一不可）；zip-slip / 压缩炸弹 / 畸形容器入 fuzz 语料。
+- **probe / load**：`.epub` 扩展 + container.xml 实证双判据（不得见 zip 即认）；spine 顺序即书序；nav（EPUB3）/ ncx（EPUB2）双 toc 解析；dc:* 元数据走既有"源内优先"契约；跨章锚点改写实施时验证现有 link-rewrite 是否需扩展。
+- **失败双轨**：DRM（encryption.xml 非空加密）→ 致命轨（同扫描版 PDF 口径，不解不试）；spine 空 / manifest 缺 → 致命轨；单章解析失败 → warning 跳过（义务 5）。
+- **验收依据**：毒夹具（合法 EPUB2/3、脏 CSS、ncx-only、DRM、畸形 zip、SVG 包裹图像、炸弹负例）+ golden 第 7 本 + epubcheck 门；实书取证修复轮照 pdf 轮方法论（真实 EPUB 脏度必超夹具预期）。
 
 ## IR 枢轴：BookDraft
 

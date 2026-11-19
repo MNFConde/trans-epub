@@ -134,6 +134,15 @@ trans-epub:
     ✔ 第二层·criterion 微基准（2026-11-03 落地，提交 045d6d0；纪律 organization.md「微基准纪律」——何时跑/CI 不设 bench job/基线数字不入库）：criterion "0.5" 进 core dev-dependencies + 显式 [[bench]] hotspots（匹配 autotests=false）；四热点——ttf 子集化（hanzi 8105/2000 + rename_family）/XY-cut（程序构造双栏页 单页/10 页）/filter_decor（合成区域页 10/100 页）/MD→HTML（spec 语料 ~1MB），输入全部 crate 内语料或确定性内存构造；内部热点函数 #[doc(hidden)] pub 放宽（RawChar/RawLine + pdf re-export 扇面 + render_markdown，非承诺 API）；WSL 首轮基线 8 bench 全跑通（subset8105=9.06ms、XY-cut 单页 6.98µs、decor 100 页=122µs、MD 1MB=36.9ms）；真实书页输入不采用（版权不可入库，改用夹具/构造语料）
     ☐ 第三层·宏观剖析（按需，零依赖）：需答"pass 里面哪一步慢"时用本机 samply 或 cargo flamegraph，不进 Cargo 依赖
     ☐ 第四层·tracing 日志（2026-11-02 部分兑现：DiagSink 维测日志落地——`--diag`/`TRANS_EPUB_DIAG=1` 开关、core 行级字符串经 LoadEnv.diag 推送、壳层落 `<输出>.diag.log` 旁名；pdf 判据逐件裁决/文字剔除/行让位/去重/图像块降级/per-pass 耗时已入通道，60-cli.md 职责 8 口径）；触发条件①fetch 网络层诊断线仍暂缓（同款通道随取随用，fetch crate 尚未接线）；BuildReport per-pass 字段 2026-11-03 已落地（见第一层））
+  epub 前端（2026-11-13 评估定稿；暂缓待排期，未动代码——三口径拍板：范围=reflowable-only 第一档（兼容读 EPUB2；fixed-layout/media-overlays/scripted/远程资源明确非目标，截图降级属另一产品）；清洗=全丢（源样式/字体全弃，统一 base.css + TransEpub 字体管线，产物即排版权威，语义白名单留作演进）；解析=html5ever 容错直进 IR（否决 md 中间态——损转假简化 + comrak 表达力上限，web 前端"HTML 直进 IR"先例）；契约口径 10-contracts.md「epub 前端」）:
+    ☐ 排期触发时契约先行：Source 变体（单文件输入）+ WarningCode 扩码 + 注册序追加（mdbook → md → web → pdf → epub），再动代码（pdf 前端流程同款）
+    ☐ zip 读取层：zip crate（纯 Rust、musl 兼容）+ 准入/兜底双层安全（事前 central directory 元数据校验：enclosed_name 防穿越/条目数/声明解压总量 + 事中流式解压累计限额——central directory 本身是不可信声明，两层缺一不可）；zip-slip/压缩炸弹/畸形容器入 fuzz 语料
+    ☐ probe/load：`.epub` 扩展 + container.xml 实证双判据（不得见 zip 即认）；spine 顺序即书序；nav(EPUB3)/ncx(EPUB2) 双 toc 解析；dc:* 元数据走既有"源内优先"契约
+    ☐ 失败双轨划线：DRM（encryption.xml 非空加密）致命轨（同扫描版 PDF 口径，不解不试）；spine 空/manifest 缺致命；单章解析失败 warning 跳过（义务 5）
+    ☐ 质量面：毒夹具（合法 EPUB2/3、脏 CSS、ncx-only、DRM、畸形 zip、SVG 包裹图像、炸弹负例）+ golden 第 7 本 + epubcheck 门
+    ☐ 实测项（实施时）：SVG/MathML 在 html5ever 下的存活；跨章锚点改写实测现有 link-rewrite 是否需扩展；EPUB2/OPF2 字段变体谱系；Calibre/InDesign 工具残留标签摸底；配额数值先默认后实测定标
+    ☐ 积累项（使用驱动）：实书取证修复轮（真实 EPUB 脏度必超夹具预期，pdf 轮方法论照搬）；WarningCode 按实际触发扩码；真机抽验（Koodo 主力）；大书性能调优
+    ☐ 其它（持续）：zip crate 自身安全通告跟踪；输入旧 EPUB 不设验收门（产物 epubcheck + golden + 真机三道门不变）
   二期 · GUI（暂缓）:
     ☐ GUI 框架选型：Tauri 复用 core vs egui 纯 Rust（决策后立 ADR）
     ☐ 结构预览（Outline 勾选剔除）+ 配置 + 出书
