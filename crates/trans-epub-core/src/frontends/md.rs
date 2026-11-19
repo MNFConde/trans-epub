@@ -1022,17 +1022,19 @@ mod tests {
             .insert("02-b.md", "# B")
             .insert("01-a.md", "# A");
         let entries = vfs.walk().unwrap();
-        let mut cfg = StructureCfg::default();
-        cfg.chapters = vec![
-            DeclaredChapter {
-                path: "02-b.md".into(),
-                title: Some("乙".into()),
-            },
-            DeclaredChapter {
-                path: "01-a.md".into(),
-                title: None,
-            },
-        ];
+        let cfg = StructureCfg {
+            chapters: vec![
+                DeclaredChapter {
+                    path: "02-b.md".into(),
+                    title: Some("乙".into()),
+                },
+                DeclaredChapter {
+                    path: "01-a.md".into(),
+                    title: None,
+                },
+            ],
+            ..Default::default()
+        };
         let (kind, root) = detect(&vfs, &entries, &cfg).unwrap();
         assert_eq!(kind, "md-declared");
         let paths: Vec<&str> = root.files.iter().map(|f| f.path.as_str()).collect();
@@ -1059,11 +1061,13 @@ mod tests {
         use trans_epub_contract::config::DeclaredChapter;
         let vfs = MemVfs::new().insert("01-a.md", "# A");
         let entries = vfs.walk().unwrap();
-        let mut cfg = StructureCfg::default();
-        cfg.chapters = vec![DeclaredChapter {
-            path: "ghost.md".into(),
-            title: None,
-        }];
+        let cfg = StructureCfg {
+            chapters: vec![DeclaredChapter {
+                path: "ghost.md".into(),
+                title: None,
+            }],
+            ..Default::default()
+        };
         let (kind, root) = detect(&vfs, &entries, &cfg).unwrap();
         assert_eq!(kind, "md-file", "回退后按目录结构出书（单文件无子目录）");
         assert!(

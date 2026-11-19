@@ -2,7 +2,7 @@
 # WSL 全门禁（只检查不改写）：同步 → fmt --check → clippy -D warnings → 全量测试 + 通过总数。
 # WSL 工具链 = CI 的 stable 口径（本机 Windows 工具链可能落后；fmt 先在 Windows `cargo fmt --all` 对齐）。
 # 用法：MSYS_NO_PATHCONV=1 wsl.exe -d Ubuntu-24.04 bash /mnt/d/<仓库>/scripts/wsl-gate.sh
-set -e
+set -e -o pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 DST="${TRANS_EPUB_WSL_DST:-/root/trans-epub}"
 source "$HOME/.cargo/env"
