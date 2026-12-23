@@ -10,7 +10,8 @@ bash "$ROOT/scripts/wsl-sync.sh" >/dev/null
 cd "$DST"
 export CARGO_BUILD_JOBS=2
 echo "toolchain: $(rustc --version) / $(cargo clippy --version)"
-cargo fmt --all --check && echo FMT-OK
+cargo fmt --all --check
+echo FMT-OK
 cargo clippy -j 2 --workspace --all-targets -- -D warnings 2>&1 | grep -E "^(error|warning)|-->|Finished" | tail -12
 RUST_TEST_THREADS=2 cargo test -j 2 --workspace 2>&1 | grep -E "test result|panicked|FAILED" > /tmp/wsl-gate-tests.txt || true
 cat /tmp/wsl-gate-tests.txt
