@@ -70,9 +70,10 @@ impl Pass for LinkRewrite {
                 };
                 let (target, frag) = refs::split_fragment(&href);
 
-                // 纯锚点（#x）：页内校验，落空降级为 "#"
+                // 纯锚点（#x）：页内校验，落空降级为 "#"；裸 "#"（空片段）
+                // 原样保留不告警（2026-12-24 二轮取证：源书常见 href="#"）
                 if target.is_empty() {
-                    if let Some(f) = frag {
+                    if let Some(f) = frag.filter(|f| !f.is_empty()) {
                         if resolve_anchor(f, own_anchors).is_none() {
                             ctx.reporter.report(Warning::new(
                                 WarningCode::LinkUnresolved,

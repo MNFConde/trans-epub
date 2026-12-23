@@ -23,6 +23,146 @@ const DROPPED_BODY_ELEMENTS: &[&str] = &["link", "meta", "base", "iframe", "obje
 /// 呈现元素（HTML5 内容模型不允许）：去标签留子节点。
 const UNWRAPPED_BODY_ELEMENTS: &[&str] = &["center", "font", "big", "tt", "strike"];
 
+/// HTML5 void 元素：自闭合斜杠是合法形态，不参与自闭合归一。
+const VOID_ELEMENTS: &[&str] = &[
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source",
+    "track", "wbr",
+];
+
+/// raw text 元素：元素内容不是标签（不参与自闭合归一）。
+const RAW_TEXT_ELEMENTS: &[&str] = &[
+    "script",
+    "style",
+    "textarea",
+    "title",
+    "xmp",
+    "iframe",
+    "noembed",
+    "noframes",
+    "plaintext",
+];
+
+/// HTML 命名空间（html5ever 解析产出的普通 HTML 元素命名空间）。
+const HTML_NS: &str = "http://www.w3.org/1999/xhtml";
+
+/// HTML5 标准元素（HTML 命名空间）。不在表内且非 svg/mathml 命名空间的
+/// 元素 → 去标签留子节点（源侧脏标签直传会触发 epubcheck RSC-005）。
+const HTML5_ELEMENTS: &[&str] = &[
+    "a",
+    "abbr",
+    "address",
+    "area",
+    "article",
+    "aside",
+    "audio",
+    "b",
+    "base",
+    "bdi",
+    "bdo",
+    "blockquote",
+    "body",
+    "br",
+    "button",
+    "canvas",
+    "caption",
+    "cite",
+    "code",
+    "col",
+    "colgroup",
+    "data",
+    "datalist",
+    "dd",
+    "del",
+    "details",
+    "dfn",
+    "dialog",
+    "div",
+    "dl",
+    "dt",
+    "em",
+    "embed",
+    "fieldset",
+    "figcaption",
+    "figure",
+    "footer",
+    "form",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "head",
+    "header",
+    "hgroup",
+    "hr",
+    "html",
+    "i",
+    "iframe",
+    "img",
+    "input",
+    "ins",
+    "kbd",
+    "label",
+    "legend",
+    "li",
+    "link",
+    "main",
+    "map",
+    "mark",
+    "menu",
+    "meta",
+    "meter",
+    "nav",
+    "noscript",
+    "object",
+    "ol",
+    "optgroup",
+    "option",
+    "output",
+    "p",
+    "param",
+    "picture",
+    "pre",
+    "progress",
+    "q",
+    "rp",
+    "rt",
+    "ruby",
+    "s",
+    "samp",
+    "script",
+    "search",
+    "section",
+    "select",
+    "slot",
+    "small",
+    "source",
+    "span",
+    "strong",
+    "style",
+    "sub",
+    "summary",
+    "sup",
+    "table",
+    "tbody",
+    "td",
+    "template",
+    "textarea",
+    "tfoot",
+    "th",
+    "thead",
+    "time",
+    "title",
+    "tr",
+    "track",
+    "u",
+    "ul",
+    "var",
+    "video",
+    "wbr",
+];
+
 /// 属性白名单（任意元素都留的语义/结构面）：prefix 不敏感（xlink:href、
 /// xml:lang 的 local 即 href/lang）。
 const KEPT_ATTRS: &[&str] = &[
@@ -54,7 +194,8 @@ pub(crate) fn decode_xml(bytes: &[u8]) -> (String, bool) {
 /// 产出空章），故无 Err 面。
 pub(crate) fn clean_chapter(bytes: &[u8]) -> CleanedChapter {
     let (text, lossy) = decode_xml(bytes);
-    let mut html = scraper::Html::parse_document(&text);
+    let normalized = normalize_xhtml_self_closing(&text);
+    let mut html = scraper::Html::parse_document(&normalized);
     let body_id = dom::select_ids(&html, &dom::selector("body"))
         .first()
         .copied();
@@ -99,6 +240,7 @@ pub(crate) fn clean_chapter(bytes: &[u8]) -> CleanedChapter {
             dom::unwrap_element(&mut html, id);
         }
     }
+    unwrap_unknown_elements(&mut html, body_id);
     for id in descendant_ids(&html, body_id) {
         strip_presentational_attrs(&mut html, id);
     }
@@ -114,6 +256,139 @@ pub(crate) fn clean_chapter(bytes: &[u8]) -> CleanedChapter {
         h1,
         refs,
         lossy,
+    }
+}
+
+/// XHTML 自闭合归一（2026-12-24 二轮取证）：html5ever 是 HTML5 解析器，
+/// 对非 void HTML 元素忽略自闭合斜杠——O'Reilly EPUB2 的 `<a id="x"/>`
+/// 索引锚会被当成开标签，把后续正文吞进 `<a>` 直至下一个 `<a>`（实书
+/// 178 条 RSC-005）。解析前把 `<tag .../>`（非 void、非 raw text）改写为
+/// `<tag ...></tag>`；注释/CDATA/raw text 元素内容不参与。
+fn normalize_xhtml_self_closing(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'<' {
+            let next = text[i..].find('<').map(|p| i + p).unwrap_or(bytes.len());
+            out.push_str(&text[i..next]);
+            i = next;
+            continue;
+        }
+        if text[i..].starts_with("<!--") {
+            let end = text[i + 4..]
+                .find("-->")
+                .map(|p| i + 4 + p + 3)
+                .unwrap_or(bytes.len());
+            out.push_str(&text[i..end]);
+            i = end;
+            continue;
+        }
+        if text[i..].starts_with("<![CDATA[") {
+            let end = text[i + 9..]
+                .find("]]>")
+                .map(|p| i + 9 + p + 3)
+                .unwrap_or(bytes.len());
+            out.push_str(&text[i..end]);
+            i = end;
+            continue;
+        }
+        // 找标签结束 '>'（跳过引号内的 '>'）
+        let mut j = i + 1;
+        let mut quote: Option<u8> = None;
+        while j < bytes.len() {
+            let b = bytes[j];
+            if let Some(q) = quote {
+                if b == q {
+                    quote = None;
+                }
+            } else if b == b'"' || b == b'\'' {
+                quote = Some(b);
+            } else if b == b'>' {
+                break;
+            }
+            j += 1;
+        }
+        if j >= bytes.len() {
+            out.push_str(&text[i..]);
+            break;
+        }
+        let token = &text[i..=j];
+        // 非开始标签（闭合标签 / PI / 声明 / 注释）原样复制
+        if !(token.len() > 2 && token.as_bytes()[1].is_ascii_alphabetic()) {
+            out.push_str(token);
+            i = j + 1;
+            continue;
+        }
+        let mut name_end = 1;
+        while name_end < token.len() {
+            let b = token.as_bytes()[name_end];
+            if b.is_ascii_alphanumeric() || b == b'-' || b == b':' {
+                name_end += 1;
+            } else {
+                break;
+            }
+        }
+        let name = &token[1..name_end];
+        let lower = name.to_ascii_lowercase();
+        let inner = &token[name_end..token.len() - 1];
+        let trimmed = inner.trim_end();
+        let self_closing = trimmed.ends_with('/');
+        if self_closing && !VOID_ELEMENTS.contains(&lower.as_str()) {
+            let attrs = trimmed[..trimmed.len() - 1].trim_end();
+            out.push('<');
+            out.push_str(name);
+            out.push_str(attrs);
+            out.push('>');
+            out.push_str("</");
+            out.push_str(&lower);
+            out.push('>');
+        } else {
+            out.push_str(token);
+        }
+        i = j + 1;
+        // raw text 元素内容整段复制，避免把脚本/样式里的 `<` 当标签扫
+        if !self_closing && RAW_TEXT_ELEMENTS.contains(&lower.as_str()) {
+            let needle = format!("</{lower}");
+            let hay = text[i..].to_ascii_lowercase();
+            if let Some(pos) = hay.find(&needle) {
+                let close_start = i + pos;
+                let close_end = text[close_start..]
+                    .find('>')
+                    .map(|p| close_start + p + 1)
+                    .unwrap_or(bytes.len());
+                out.push_str(&text[i..close_end]);
+                i = close_end;
+            } else {
+                out.push_str(&text[i..]);
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// 未知元素去标签留子节点：HTML 命名空间下不在 [`HTML5_ELEMENTS`] 的
+/// 元素（源侧脏标签 `<step_id>` 等）展开；svg/mathml 外来命名空间子树
+/// 原样保留（它们本就不在 HTML5 元素表内）。逆文档序展开，子节点先于
+/// 父节点，节点 id 不失效。
+fn unwrap_unknown_elements(html: &mut scraper::Html, root: ego_tree::NodeId) {
+    let unknown: Vec<ego_tree::NodeId> = descendant_ids(html, root)
+        .into_iter()
+        .filter(|&id| {
+            let Some(node) = html.tree.get(id) else {
+                return false;
+            };
+            let Node::Element(el) = node.value() else {
+                return false;
+            };
+            let ns: &str = el.name.ns.as_ref();
+            let local: &str = el.name.local.as_ref();
+            ns == HTML_NS && !HTML5_ELEMENTS.contains(&local)
+        })
+        .collect();
+    for id in unknown.into_iter().rev() {
+        dom::unwrap_element(html, id);
     }
 }
 
@@ -334,6 +609,45 @@ mod tests {
         assert!(!c.html.contains("<font"), "{}", c.html);
         assert!(c.html.contains("keep me"), "{}", c.html);
         assert!(c.html.contains("<p>"), "{}", c.html);
+    }
+
+    #[test]
+    fn xhtml_self_closing_non_void_is_expanded() {
+        // O'Reilly EPUB2 索引锚 `<a id="x"/>`：不归一会吞掉后续正文
+        let doc = br#"<html xmlns="http://www.w3.org/1999/xhtml"><body>
+        <p>Type hints.<a data-type="indexterm" id="idx"/> For models.<em/></p>
+        <dl><dt><a id="co1"/></dt><dd>x</dd></dl>
+        <script>var s = "<a/>";</script>
+        </body></html>"#;
+        let c = clean_chapter(doc);
+        assert!(
+            c.html
+                .contains(r#"<p>Type hints.<a id="idx"></a> For models.<em></em></p>"#),
+            "{}",
+            c.html
+        );
+        assert!(
+            c.html.contains(r#"<dt><a id="co1"></a></dt><dd>x</dd>"#),
+            "{}",
+            c.html
+        );
+    }
+
+    #[test]
+    fn unknown_elements_are_unwrapped_but_foreign_kept() {
+        // 源侧脏标签 `<step_id>` 不是 HTML5 元素：去标签留子节点（epubcheck
+        // RSC-005 主源）；svg 命名空间子树保留
+        let doc = br#"<html xmlns="http://www.w3.org/1999/xhtml"><body>
+        <p><code>{{steps.<step_id>.*}}</step_id></code></p>
+        <o:p>word</o:p>
+        <svg xmlns="http://www.w3.org/2000/svg"><rect width="8" height="8"/></svg>
+        </body></html>"#;
+        let c = clean_chapter(doc);
+        assert!(!c.html.contains("step_id"), "{}", c.html);
+        assert!(!c.html.contains("o:p"), "{}", c.html);
+        assert!(c.html.contains(".*}}"), "{}", c.html);
+        assert!(c.html.contains("word"), "{}", c.html);
+        assert!(c.html.contains("<rect"), "{}", c.html);
     }
 
     #[test]
