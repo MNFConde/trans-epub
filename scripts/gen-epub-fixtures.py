@@ -54,13 +54,15 @@ SVG = (b'<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">'
        b'<rect width="8" height="8" fill="#0366d6"/></svg>')
 
 
-def png_bytes():
-    """1x1 红色 PNG（确定性：固定 zlib level）。"""
+def png_bytes(width=48, height=64):
+    """纯红 PNG（确定性：固定 zlib level）。尺寸够大以便封面页通过
+    mutool 非空白冒烟（1x1 封面渲染后整页近白，2026-12-24 CI 实证）。"""
     def chunk(typ, data):
         return (struct.pack(">I", len(data)) + typ + data
                 + struct.pack(">I", zlib.crc32(typ + data) & 0xFFFFFFFF))
-    ihdr = struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)
-    idat = zlib.compress(b"\x00\xff\x00\x00", 9)
+    row = b"\x00" + b"\xff\x00\x00" * width
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    idat = zlib.compress(row * height, 9)
     return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr)
             + chunk(b"IDAT", idat) + chunk(b"IEND", b""))
 
