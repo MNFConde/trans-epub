@@ -71,14 +71,18 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       # 代理环境变量只挂在测试步（job 级会让 actions/checkout 自身走死
-      # 端口代理失败）；GitHub env 键大小写不敏感，只写大写键（reqwest
-      # 在 Unix 下两写法都读）。
-      - name: cargo test --workspace（死端口代理环境下全量）
+      # 端口代理失败，env 键大小写不敏感只写大写键）；依赖拉取不能走
+      # 死端口代理（mupdf git 依赖首次需联网），先无代理 --no-run 构建，
+      # 再在死端口代理下 --offline 跑全量测试。
+      - name: cargo test --workspace --no-run（预热依赖，无代理）
+        run: cargo test --workspace --no-run
+
+      - name: cargo test --workspace --offline（死端口代理环境下全量）
         env:
           HTTP_PROXY: http://127.0.0.1:9
           HTTPS_PROXY: http://127.0.0.1:9
           NO_PROXY: ""
-        run: cargo test --workspace
+        run: cargo test --workspace --offline
 
   msrv:
     name: MSRV 1.85 门
