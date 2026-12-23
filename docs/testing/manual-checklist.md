@@ -126,12 +126,12 @@ cargo run -p trans-epub-cli -- crates/trans-epub-core/tests/fixtures/flat -o fla
 
 ### epub 源（第五前端，重整路线；夹具行为测试全绿，真机抽验待验）
 
-- [ ] 合法 EPUB2/3 均可转换（ncx-only 老书走 toc.ncx；EPUB3 走 nav.xhtml）——夹具层已绿，真机待验
-- [ ] 源样式/字体不残留（统一 base.css 主题 + TransEpub 字体管线；脏 CSS 样书的内联 style / `<style>` 块 / 事件属性不出现）
-- [ ] 跨章链接跳转正确（源内 `ch2.xhtml#sec` → 产物书内锚点）；图片（含 SVG 包裹图像）嵌入显示
+- [x] 合法 EPUB2/3 均可转换（ncx-only 老书走 toc.ncx；EPUB3 走 nav.xhtml）——夹具层已绿；20261223 实书轮 Koodo 抽验 8 本外源书（OPF 1.0/2.0/3.0 × ncx-only/nav/nav+ncx）全部可读
+- [x] 源样式/字体不残留（统一 base.css 主题 + TransEpub 字体管线；脏 CSS 样书的内联 style / `<style>` 块 / 事件属性不出现）——20261223 实书轮：06（源内嵌 TransEpubMono 字体 + 4 CSS）、01/04（Calibre 脏样式）产物在 Koodo 均显示统一主题（字体/CSS 条目全丢），epubcheck 8 本 0/0/0/0
+- [ ] 跨章链接跳转正确（源内 `ch2.xhtml#sec` → 产物书内锚点）；图片（含 SVG 包裹图像）嵌入显示——**部分验**：20261223 SVG 包裹封面（`<image xlink:href>`，取证修复项）在 Koodo 01/02/03/04 全部正常渲染（02 截图 `tmp/epub-forensics/shots/k02-last.png`）；跨章跳转未点击抽验
 - [ ] DRM 书显式拒绝（报错含 DRM，退出码 2，同 pdf 扫描版口径），不解不试
 - [ ] 单章损坏 warning 跳过后其余章完好；linear="no" 条目不进正文
-- [ ] 真机（Koodo）：目录层级 = 源 nav 嵌套；标题/代码块/图片渲染正常（待实书轮执行）
+- [ ] 真机（Koodo）：目录层级 = 源 nav 嵌套；标题/代码块/图片渲染正常——20261223 实书轮抽验 8 本：封面/正文/标题（h1/h2 层级）/图片（img 全 broken=0、SVG 图非零矩形）渲染正常、06 脚注书无解析错误（FATAL 已修）；**未覆盖**：目录抽屉层级逐项点击、代码块页（05 大章 pre=397 仅在 DOM 确认）
 
 ### 元数据与基础
 
