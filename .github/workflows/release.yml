@@ -74,13 +74,15 @@ jobs:
         if: contains(matrix.target, 'linux-musl')
         run: |
           TGT=$(echo "${{ matrix.target }}" | tr 'a-z-' 'A-Z_')
-          GCCINC=$(x86_64-linux-gnu-gcc -print-file-name=include)
+          # 宿主 GCC 自由头目录按 runner 架构取（arm runner 没有
+          # x86_64-linux-gnu-gcc；plain gcc 在两种 runner 都指向宿主编译器）
+          GCCINC=$(gcc -print-file-name=include)
           echo "CC_${TGT}=musl-gcc" >> "$GITHUB_ENV"
           echo "CXX_${TGT}=g++"     >> "$GITHUB_ENV"
           echo "AR_${TGT}=ar"       >> "$GITHUB_ENV"
           # bindgen 交叉时按 musl target 解析头文件——musl sysroot 没有编译器
-          # 自带的 stddef.h 等自由头，补 musl 头目录 + GCC 自由头目录
-          echo "BINDGEN_EXTRA_CLANG_ARGS_${TGT}=-I/usr/include/x86_64-linux-musl -I$GCCINC" >> "$GITHUB_ENV"
+          # 自带的 stddef.h 等自由头，补 musl 头目录（随 target） + GCC 自由头目录
+          echo "BINDGEN_EXTRA_CLANG_ARGS_${TGT}=-I/usr/include/${{ matrix.target }} -I$GCCINC" >> "$GITHUB_ENV"
 
       - name: 安装 libclang（mupdf bindgen 依赖）
         if: runner.os == 'Linux'
