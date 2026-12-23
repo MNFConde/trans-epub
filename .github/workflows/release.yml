@@ -73,7 +73,9 @@ jobs:
       - name: musl 交叉编译器变量（C=musl-gcc / C++=宿主 g++ 编空 stub）
         if: contains(matrix.target, 'linux-musl')
         run: |
-          TGT=$(echo "${{ matrix.target }}" | tr 'a-z-' 'A-Z_')
+          # cc-rs / bindgen 的 target 专属环境变量后缀必须是 target 小写
+          # 下划线形（x86_64_unknown_linux_musl）；大写或带连字符都不命中。
+          TGT=$(echo "${{ matrix.target }}" | tr '-' '_')
           # 宿主 GCC 自由头目录按 runner 架构取（arm runner 没有
           # x86_64-linux-gnu-gcc；plain gcc 在两种 runner 都指向宿主编译器）
           GCCINC=$(gcc -print-file-name=include)
