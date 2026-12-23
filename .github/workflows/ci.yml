@@ -42,7 +42,7 @@ jobs:
 
       # mutool-smoke.sh 在 mutool 缺席时 SKIP 退 0（本地不挡门禁）；
       # CI 先装 mupdf-tools 再调用，冒烟门全量生效（todo「CI 挂载随 Releases 流水线一并」）。
-      - name: mutool 渲染冒烟（golden 5 本，逐页非空白断言）
+      - name: mutool 渲染冒烟（golden 7 本，逐页非空白断言）
         run: |
           sudo apt-get update
           sudo apt-get install -y mupdf-tools
@@ -63,13 +63,6 @@ jobs:
   proxy-immunity:
     name: 代理环境回归（测试不受系统代理影响）
     runs-on: ubuntu-24.04
-    # GitHub Actions 的 env 键按大小写不敏感校验：大小写成对写会判重键、
-    # 整个 workflow 直接不启动（2026-12-23 排查：0s failure / workflow file
-    # issue）。大写键在 Unix 下已足够被 reqwest 等读取，不再重复小写键。
-    env:
-      HTTP_PROXY: http://127.0.0.1:9
-      HTTPS_PROXY: http://127.0.0.1:9
-      NO_PROXY: ""
     steps:
       - uses: actions/checkout@v4
 
@@ -77,7 +70,14 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      # 代理环境变量只挂在测试步（job 级会让 actions/checkout 自身走死
+      # 端口代理失败）；GitHub env 键大小写不敏感，只写大写键（reqwest
+      # 在 Unix 下两写法都读）。
       - name: cargo test --workspace（死端口代理环境下全量）
+        env:
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          NO_PROXY: ""
         run: cargo test --workspace
 
   msrv:
