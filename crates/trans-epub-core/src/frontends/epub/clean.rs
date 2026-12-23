@@ -1,11 +1,16 @@
 //! 内容文档清洗（契约 10-contracts「epub 前端·清洗」）：body 抽取 +
-//! 全丢口径属性剥除 + XML 安全序列化（dom.rs 单点）。
+//! 全丢口径属性白名单（2026-12-23 实书取证补）+ 呈现元素展开 + 章内
+//! id 去重 + XML 安全序列化（dom.rs 单点）。
 //!
-//! 清洗清单：只取 `<body>` 子节点进章 HTML（head 整体不进）；逐元素剥
-//! `style` 属性、`on*` 事件属性、`epub:type`；script/style/noscript/
-//! template 由 dom.rs 序列化单点丢弃；link/meta/base/iframe/object/
-//! embed 整体移除（序列化不管的非正文引用面）。src/href 原样保留
-//! （引用改写只属于 link-rewrite pass）。
+//! 清洗清单：只取 `<body>` 子节点进章 HTML（head 整体不进）；逐元素只留
+//! 语义/结构/合法排版属性（白名单，其余外来/排版属性全剥——style/on*/
+//! epub:type/Calibre 自定义属性/align/百分比 width 等）；呈现元素
+//! center/font/big/tt/strike 去标签留子节点；章内重复 id 保首次、后续
+//! 剥除；script/style/noscript/template 由 dom.rs 序列化单点丢弃；
+//! link/meta/base/iframe/object/embed 整体移除（序列化不管的非正文
+//! 引用面）。src/href 原样保留（引用改写只属于 link-rewrite pass）。
+
+use std::collections::HashSet;
 
 use ego_tree::iter::Edge;
 use scraper::node::Node;
@@ -14,6 +19,16 @@ use crate::dom;
 
 /// 序列化不管、但属非正文引用面的元素（scripted/嵌入对象非目标）。
 const DROPPED_BODY_ELEMENTS: &[&str] = &["link", "meta", "base", "iframe", "object", "embed"];
+
+/// 呈现元素（HTML5 内容模型不允许）：去标签留子节点。
+const UNWRAPPED_BODY_ELEMENTS: &[&str] = &["center", "font", "big", "tt", "strike"];
+
+/// 属性白名单（任意元素都留的语义/结构面）：prefix 不敏感（xlink:href、
+/// xml:lang 的 local 即 href/lang）。
+const KEPT_ATTRS: &[&str] = &[
+    "id", "class", "href", "src", "alt", "title", "lang", "dir", "role", "colspan", "rowspan",
+    "headers", "scope", "start", "reversed", "value", "open", "datetime", "cite",
+];
 
 /// 清洗后的章内容。
 #[derive(Debug)]
@@ -77,10 +92,17 @@ pub(crate) fn clean_chapter(bytes: &[u8]) -> CleanedChapter {
         .map(|id| dom::text_content(&html, id).trim().to_string())
         .find(|t| !t.is_empty());
 
-    // 清洗（可变 pass）：属性剥除 + 非正文元素移除
+    // 清洗（可变 pass）：呈现元素展开 → 属性白名单剥除 → 章内 id 去重
+    // → 非正文元素移除
+    for tag in UNWRAPPED_BODY_ELEMENTS {
+        for id in dom::select_ids(&html, &dom::selector(tag)) {
+            dom::unwrap_element(&mut html, id);
+        }
+    }
     for id in descendant_ids(&html, body_id) {
         strip_presentational_attrs(&mut html, id);
     }
+    dedupe_ids(&mut html, body_id);
     for tag in DROPPED_BODY_ELEMENTS {
         for id in dom::select_ids(&html, &dom::selector(tag)) {
             dom::remove_element(&mut html, id);
@@ -95,25 +117,69 @@ pub(crate) fn clean_chapter(bytes: &[u8]) -> CleanedChapter {
     }
 }
 
-/// 全丢口径属性剥除：`style`、`on*`（无前缀）、`epub:type`（有 epub
-/// 前缀的 type——不能按 local 剥，避免误杀 `<ol type="a">` 类合法属性）。
+/// 全丢口径属性白名单判定：语义/结构/合法排版属性才留；`style`、`on*`、
+/// `epub:type`、Calibre 自定义属性、`align`/`valign`、百分比尺寸等外来与
+/// 排版属性一律剥除（2026-12-23 实书取证补——直传会触发 epubcheck RSC-005）。
+fn attr_allowed(tag: &str, prefix: Option<&str>, local: &str, value: &str) -> bool {
+    // epub:type（前缀或未规范化的复合名）与源 xmlns 声明不进白名单
+    if prefix == Some("epub") || local == "epub:type" || local == "xmlns" {
+        return false;
+    }
+    if local.starts_with("aria-") {
+        return true;
+    }
+    if KEPT_ATTRS.contains(&local) {
+        return true;
+    }
+    if (tag == "svg" || tag == "image")
+        && (local.eq_ignore_ascii_case("viewBox")
+            || local.eq_ignore_ascii_case("preserveAspectRatio"))
+    {
+        return true;
+    }
+    match local {
+        // 合法 type：<ol type="a"> / <li type="1">（epub:type 已在上方挡掉）
+        "type" => matches!(tag, "ol" | "li"),
+        // 尺寸：仅图像类元素且值必须纯整数（百分比 width 是 RSC-005 主源）
+        "width" | "height" => {
+            matches!(tag, "img" | "svg" | "image")
+                && !value.is_empty()
+                && value.bytes().all(|b| b.is_ascii_digit())
+        }
+        "version" => tag == "svg",
+        "space" => prefix == Some("xml"),
+        _ => false,
+    }
+}
+
 fn strip_presentational_attrs(html: &mut scraper::Html, id: ego_tree::NodeId) {
     if let Some(mut node) = html.tree.get_mut(id) {
         if let Node::Element(el) = node.value() {
+            let tag = el.name.local.to_string();
             let mut drop_idx: Vec<usize> = Vec::new();
-            for (i, (k, _)) in el.attrs.iter().enumerate() {
-                let prefix: Option<&str> = k.prefix.as_deref();
-                let local: &str = k.local.as_ref();
-                if local == "style"
-                    || (prefix == Some("epub") && local == "type")
-                    || local == "epub:type"
-                    || (prefix.is_none() && local.starts_with("on"))
-                {
+            for (i, (k, v)) in el.attrs.iter().enumerate() {
+                if !attr_allowed(&tag, k.prefix.as_deref(), k.local.as_ref(), v) {
                     drop_idx.push(i);
                 }
             }
             for i in drop_idx.into_iter().rev() {
                 el.attrs.shift_remove_index(i);
+            }
+        }
+    }
+}
+
+/// 章内 id 唯一：保留首次出现，后续重复（含空值）剥除 `id` 属性——源侧
+/// 脏数据直传会触发 epubcheck RSC-005 Duplicate ID。
+fn dedupe_ids(html: &mut scraper::Html, root: ego_tree::NodeId) {
+    let mut seen: HashSet<String> = HashSet::new();
+    for id in descendant_ids(html, root) {
+        if id == root {
+            continue;
+        }
+        if let Some(val) = dom::get_attr(html, id, "id") {
+            if val.is_empty() || !seen.insert(val) {
+                dom::remove_attr(html, id, "id");
             }
         }
     }
@@ -235,5 +301,50 @@ mod tests {
         <ol type="a"><li>x</li></ol></body></html>"#;
         let c = clean_chapter(doc);
         assert!(c.html.contains(r#"type="a""#), "合法 type 属性保留");
+    }
+
+    #[test]
+    fn foreign_and_presentational_attrs_are_dropped() {
+        // 2026-12-23 实书取证：白名单外属性直传是 RSC-005 主源
+        let doc = br#"<html xmlns="http://www.w3.org/1999/xhtml"><body>
+        <p zy-footnote="1" align="center" valign="top">x</p>
+        <p><img src="a.png" alt="a" width="50%" height="12"/></p>
+        <table align="center" border="1"><tr><td width="50%">c</td></tr></table>
+        <svg width="8" height="8" viewBox="0 0 8 8"><image href="c.svg" width="8" height="8"/></svg>
+        </body></html>"#;
+        let c = clean_chapter(doc);
+        assert!(!c.html.contains("zy-footnote"), "{}", c.html);
+        assert!(!c.html.contains("align="), "{}", c.html);
+        assert!(!c.html.contains("valign="), "{}", c.html);
+        assert!(!c.html.contains("border="), "{}", c.html);
+        assert!(!c.html.contains("50%"), "百分比尺寸必须剥除：{}", c.html);
+        // 合法排版属性存活：整数尺寸 + svg viewBox
+        assert!(c.html.contains(r#"height="12""#), "{}", c.html);
+        assert!(c.html.contains(r#"width="8""#), "{}", c.html);
+        assert!(c.html.contains("viewBox"), "{}", c.html);
+    }
+
+    #[test]
+    fn presentational_elements_are_unwrapped() {
+        // center/font 不合法于 HTML5 内容模型：去标签留子节点
+        let doc = br#"<html xmlns="http://www.w3.org/1999/xhtml"><body>
+        <center><p><font color="red">keep me</font></p></center></body></html>"#;
+        let c = clean_chapter(doc);
+        assert!(!c.html.contains("<center"), "{}", c.html);
+        assert!(!c.html.contains("<font"), "{}", c.html);
+        assert!(c.html.contains("keep me"), "{}", c.html);
+        assert!(c.html.contains("<p>"), "{}", c.html);
+    }
+
+    #[test]
+    fn duplicate_ids_keep_first_only() {
+        // 源侧脏数据（同章同名 id 两处）→ 保首次，后续剥除
+        let doc = br#"<html xmlns="http://www.w3.org/1999/xhtml"><body>
+        <div id="pre2_2"></div><div class="hdr"><span id="pre2_2">t</span></div>
+        <p id="ok">p</p></body></html>"#;
+        let c = clean_chapter(doc);
+        assert_eq!(c.html.matches(r#"id="pre2_2""#).count(), 1, "{}", c.html);
+        assert!(c.html.contains(r#"<span>t</span>"#), "{}", c.html);
+        assert!(c.html.contains(r#"id="ok""#), "{}", c.html);
     }
 }

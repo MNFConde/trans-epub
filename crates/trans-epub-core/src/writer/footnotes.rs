@@ -20,10 +20,15 @@ pub(crate) fn semanticize(html: &str) -> String {
     annotate_backrefs(&out)
 }
 
-/// comrak 脚注引用：`<sup class="footnote-ref"><a ` 之后补语义属性。
+/// comrak 脚注引用：`<sup class="footnote-ref"><a ` 之后补语义属性（幂等：
+/// 标签已有同名属性则跳过——epub 前端保留的源 `role` 不叠成双属性）。
 fn annotate_noterefs(html: &str) -> String {
     const NEEDLE: &str = "<sup class=\"footnote-ref\"><a ";
-    annotate_tag_after(html, NEEDLE, "epub:type=\"noteref\" role=\"doc-noteref\" ")
+    add_missing_tag_attrs(
+        html,
+        NEEDLE,
+        &[("epub:type", "noteref"), ("role", "doc-noteref")],
+    )
 }
 
 /// comrak 脚注回链：`<a href="#fnref-…` 且同标签带 `footnote-backref`
@@ -37,10 +42,16 @@ fn annotate_backrefs(html: &str) -> String {
             break;
         };
         let tag_end = pos + tag_end_rel;
+        let tag = &rest[pos..tag_end];
         out.push_str(&rest[..pos]);
-        if rest[pos..tag_end].contains("class=\"footnote-backref\"") {
-            out.push_str("<a epub:type=\"backlink\" role=\"doc-backlink\"");
-            out.push_str(&rest[pos + "<a".len()..tag_end]);
+        if tag.contains("class=\"footnote-backref\"") {
+            out.push_str("<a ");
+            push_missing_attrs(
+                &mut out,
+                tag,
+                &[("epub:type", "backlink"), ("role", "doc-backlink")],
+            );
+            out.push_str(rest[pos + "<a".len()..tag_end].trim_start());
             out.push('>');
         } else {
             out.push_str(&rest[pos..=tag_end]);
@@ -51,15 +62,37 @@ fn annotate_backrefs(html: &str) -> String {
     out
 }
 
-/// 在每个 `NEEDLE` 命中点的 `<a ` 之后插入 `attrs`（comrak 形态固定，
-/// 属性插入位确定 → 输出确定）。
-fn annotate_tag_after(html: &str, needle: &str, attrs: &str) -> String {
+/// 开标签里是否已有某属性（双/单引号两种形态；前缀空格锚定防 `data-role`
+/// 之类后缀误判）。
+fn tag_has_attr(tag: &str, name: &str) -> bool {
+    tag.contains(&format!(" {name}=\"")) || tag.contains(&format!(" {name}='"))
+}
+
+/// 把 `attrs` 里**标签尚未拥有**的属性写成 `name="value" ` 追加到 `out`。
+fn push_missing_attrs(out: &mut String, tag: &str, attrs: &[(&str, &str)]) {
+    for (name, value) in attrs {
+        if !tag_has_attr(tag, name) {
+            out.push_str(name);
+            out.push_str("=\"");
+            out.push_str(value);
+            out.push_str("\" ");
+        }
+    }
+}
+
+/// 在每个 `NEEDLE` 命中点的 `<a ` 之后插入缺失的属性（comrak 形态固定，
+/// 属性插入位确定 → 输出确定；已有同名属性者跳过，保证幂等）。
+fn add_missing_tag_attrs(html: &str, needle: &str, attrs: &[(&str, &str)]) -> String {
     let mut out = String::with_capacity(html.len());
     let mut rest = html;
     while let Some(pos) = rest.find(needle) {
         let after_a = pos + needle.len();
+        let Some(tag_end_rel) = rest[after_a..].find('>') else {
+            break;
+        };
+        let tag = &rest[pos..after_a + tag_end_rel];
         out.push_str(&rest[..after_a]);
-        out.push_str(attrs);
+        push_missing_attrs(&mut out, tag, attrs);
         rest = &rest[after_a..];
     }
     out.push_str(rest);
@@ -292,5 +325,38 @@ mod tests {
         // `<link>` 以 `<li` 开头，但非 li 元素——跳过后才命中真 li
         assert_eq!(find_top_level_li("<link><li id=\"fn-1\">x</li>"), Some(6));
         assert_eq!(find_top_level_li("no li here"), None);
+    }
+
+    #[test]
+    fn noteref_with_existing_role_is_not_duplicated() {
+        // 2026-12-23 实书取证：epub 前端保留源 role → 补语义不得叠成双属性
+        // （XML 非良构，epubcheck FATAL RSC-016）。
+        let html = "<sup class=\"footnote-ref\"><a role=\"doc-noteref\" href=\"#fn-1\" id=\"fnref-1\">1</a></sup>";
+        let out = semanticize(html);
+        assert_eq!(out.matches(" role=\"").count(), 1, "{out}");
+        assert_eq!(out.matches("epub:type=").count(), 1, "{out}");
+        assert!(
+            out.contains("<a epub:type=\"noteref\" role=\"doc-noteref\" href=\"#fn-1\""),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn backref_with_existing_role_is_not_duplicated() {
+        // 既有 role 在 href 之后（命中回链形态）：补 epub:type、不再重复 role
+        let html = "<a href=\"#fnref-1\" role=\"doc-backlink\" class=\"footnote-backref\" aria-label=\"Back to reference 1\">\u{21a9}</a>";
+        let out = semanticize(html);
+        assert_eq!(out.matches(" role=\"").count(), 1, "{out}");
+        assert_eq!(out.matches("epub:type=").count(), 1, "{out}");
+        assert!(
+            out.contains(
+                "<a epub:type=\"backlink\" href=\"#fnref-1\" role=\"doc-backlink\" class=\"footnote-backref\""
+            ),
+            "{out}"
+        );
+        // 既有 role 在 href 之前（非命中形态）：原样通过，不叠属性
+        let other =
+            "<a role=\"doc-backlink\" href=\"#fnref-1\" class=\"footnote-backref\">\u{21a9}</a>";
+        assert_eq!(semanticize(other), other);
     }
 }
