@@ -115,11 +115,11 @@ HTML 输出契约：`<h1..h3 id>`（slug 去重同算法）/ `<p>` / `<pre><code
 
 ## epub 前端（2026-11-19 实施落地）
 
-EPUB → BookDraft 重整（reflowable-only 第一档："半成品 EPUB 进、干净 EPUB3 出"）。契约与阈值口径在 10-contracts.md「epub 前端」，本节记实现形态。代码 `frontends/epub/` 五模块：`container.rs`（zip 准入/兜底双层：条目名 RelPath 化防穿越、条目数 ≤4096、声明解压总量 ≤256MiB、流式累计限额读后复核——重复条目名由 zip 7.x IndexMap 解析层去重不设防；encryption 判定：spine 内容文档被非字体算法加密 → 致命轨，字体混淆条目跳过）、`opf.rs`（quick-xml 解析 OPF2/OPF3 同形结构：manifest/spine/dc:*/封面两代惯例 + container.xml rootfile + encryption.xml）、`toc.rs`（EPUB3 nav.xhtml 走 scraper 容错 / EPUB2 ncx 走 quick-xml，嵌套不拍平）、`clean.rs`（body 抽取 + 全丢清洗：style/on*/epub:type 剥除——epub:type 不按 local 剥否则误杀 `<ol type="a">`；BOM 嗅探解码 UTF-8/UTF-16）、`mod.rs`（EpubFrontend 编排）。
+EPUB → BookDraft 重整（reflowable-only 第一档："半成品 EPUB 进、干净 EPUB3 出"）。契约与阈值口径在 10-contracts.md「epub 前端」，本节记实现形态。代码 `frontends/epub/` 五模块：`container.rs`（zip 准入/兜底双层：条目名 RelPath 化防穿越、条目数 ≤4096、声明解压总量 ≤256MiB、流式累计限额读后复核——重复条目名由 zip 7.x IndexMap 解析层去重不设防；encryption 判定：spine 内容文档被非字体算法加密 → 致命轨，字体混淆条目跳过）、`opf.rs`（quick-xml 解析 OPF2/OPF3 同形结构：manifest/spine/dc:*/封面两代惯例 + container.xml rootfile + encryption.xml）、`toc.rs`（EPUB3 nav.xhtml 走 scraper 容错 / EPUB2 ncx 走 quick-xml，嵌套不拍平）、`clean.rs`（body 抽取 + 全丢清洗：属性白名单（2026-12-23 实书取证补：语义/结构/合法排版属性才留，Calibre 自定义属性、`align`、百分比 `width` 等外来与排版属性全剥）+ 呈现元素 `center`/`font`/`big`/`tt`/`strike` 去标签留子节点 + 章内重复 id 去重（保首次）+ style/on*/epub:type 剥除——epub:type 不按 local 剥否则误杀 `<ol type="a">`；BOM 嗅探解码 UTF-8/UTF-16）、`mod.rs`（EpubFrontend 编排）。
 
 ### 编址与链接（实测结论）
 
-`Chapter.source` 与资产键统一 zip 内部路径编址——跨章引用/锚点经 link-rewrite Path 世界语义零改动解析（`Text/ch2.xhtml#sec` → 书内 `ch00002.xhtml#sec`）。实测需扩一处：svg `<image href>` 不在 `img[src]`/`source[src]` 面内，link-rewrite 已扩（缺失降级剥 href——svg 内容模型不吃文本占位）。**序列化层两处连带**（都由 epubcheck 门实证后修）：dom.rs 外来命名空间就地声明 xmlns（跳过 html5ever 空-prefix 的源 xmlns 属性，否则 `:xmlns` 非法形态 RSC-016）；writer 章条目按内容推断 `properties="svg"/"mathml"`（OPF-014）。
+`Chapter.source` 与资产键统一 zip 内部路径编址——跨章引用/锚点经 link-rewrite Path 世界语义零改动解析（`Text/ch2.xhtml#sec` → 书内 `ch00002.xhtml#sec`）。实测需扩一处：svg `<image href>` 不在 `img[src]`/`source[src]` 面内，link-rewrite 已扩（缺失降级剥 href——svg 内容模型不吃文本占位）。**2026-12-23 实书取证修**：`<image xlink:href>` 带命名空间前缀，属性选择器 `image[href]` 不命中（scraper 按命名空间匹配），改按标签 `image` 选择、属性按 local name 读写（前缀保留）——4 本外源书 SVG 封面引用曾漏改写致 epubcheck RSC-007。**序列化层两处连带**（都由 epubcheck 门实证后修）：dom.rs 外来命名空间就地声明 xmlns（跳过 html5ever 空-prefix 的源 xmlns 属性，否则 `:xmlns` 非法形态 RSC-016）；writer 章条目按内容推断 `properties="svg"/"mathml"`（OPF-014）。
 
 ### 资产与章题
 
