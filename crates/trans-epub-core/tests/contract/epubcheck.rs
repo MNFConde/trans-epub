@@ -20,9 +20,9 @@ fn epubcheck_gate() {
         eprintln!("skipping epubcheck gate: {jar} not found (run scripts/epubcheck.sh)");
         return;
     }
-    for name in ["flat", "tree", "single", "mdbook"] {
+    for name in ["flat", "tree", "single", "mdbook", "epub/golden"] {
         let output = convert(name);
-        let tmp = tempfile_dir().join(format!("{name}.epub"));
+        let tmp = tempfile_dir().join(format!("{}.epub", name.replace('/', "_")));
         std::fs::write(&tmp, &output.bytes).expect("write temp epub");
         let status = std::process::Command::new("java")
             .arg("-jar")

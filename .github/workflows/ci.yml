@@ -26,6 +26,11 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      # pdf 前端 mupdf-sys 构建期 bindgen 需要 libclang（runner 预装，
+      # 显式安装防镜像变动；口径 10-contracts.md「pdf 前端」构建代价条）
+      - name: 安装 libclang（mupdf bindgen 依赖）
+        run: sudo apt-get update && sudo apt-get install -y libclang-dev
+
       - name: cargo fmt --check
         run: cargo fmt --check --all
 
@@ -37,7 +42,7 @@ jobs:
 
       # mutool-smoke.sh 在 mutool 缺席时 SKIP 退 0（本地不挡门禁）；
       # CI 先装 mupdf-tools 再调用，冒烟门全量生效（todo「CI 挂载随 Releases 流水线一并」）。
-      - name: mutool 渲染冒烟（golden 5 本，逐页非空白断言）
+      - name: mutool 渲染冒烟（golden 7 本，逐页非空白断言）
         run: |
           sudo apt-get update
           sudo apt-get install -y mupdf-tools
@@ -58,13 +63,6 @@ jobs:
   proxy-immunity:
     name: 代理环境回归（测试不受系统代理影响）
     runs-on: ubuntu-24.04
-    env:
-      HTTP_PROXY: http://127.0.0.1:9
-      HTTPS_PROXY: http://127.0.0.1:9
-      http_proxy: http://127.0.0.1:9
-      https_proxy: http://127.0.0.1:9
-      NO_PROXY: ""
-      no_proxy: ""
     steps:
       - uses: actions/checkout@v4
 
@@ -72,8 +70,19 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: cargo test --workspace（死端口代理环境下全量）
-        run: cargo test --workspace
+      # 代理环境变量只挂在测试步（job 级会让 actions/checkout 自身走死
+      # 端口代理失败，env 键大小写不敏感只写大写键）；依赖拉取不能走
+      # 死端口代理（mupdf git 依赖首次需联网），先无代理 --no-run 构建，
+      # 再在死端口代理下 --offline 跑全量测试。
+      - name: cargo test --workspace --no-run（预热依赖，无代理）
+        run: cargo test --workspace --no-run
+
+      - name: cargo test --workspace --offline（死端口代理环境下全量）
+        env:
+          HTTP_PROXY: http://127.0.0.1:9
+          HTTPS_PROXY: http://127.0.0.1:9
+          NO_PROXY: ""
+        run: cargo test --workspace --offline
 
   msrv:
     name: MSRV 1.85 门
@@ -90,6 +99,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: msrv-1.85
+
+      - name: 安装 libclang（mupdf bindgen 依赖）
+        run: sudo apt-get update && sudo apt-get install -y libclang-dev
 
       - name: cargo check --workspace --all-targets（1.85.0 工具链）
         run: cargo check --workspace --all-targets

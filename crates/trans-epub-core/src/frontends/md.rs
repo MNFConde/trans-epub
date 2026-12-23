@@ -252,60 +252,96 @@ fn detect(
     };
 
     // 规则 1：显式声明覆盖一切
-    if !structure.chapters.is_empty() {
-        let mut resolved = 0;
-        for declared in &structure.chapters {
-            let Ok(rel) = RelPath::new(&declared.path) else {
-                root.warn(Warning::new(
-                    WarningCode::StructureAmbiguous,
-                    None,
-                    format!("declared chapter has invalid path: {}", declared.path),
-                ));
-                continue;
-            };
-            let exists = entries.iter().any(|e| e.path == rel);
-            let is_md = rel.file_name().to_lowercase().ends_with(".md");
-            if !exists || !is_md {
-                root.warn(Warning::new(
-                    WarningCode::StructureAmbiguous,
-                    None,
-                    format!("declared chapter not found (or not .md): {}", declared.path),
-                ));
-                continue;
-            }
-            resolved += 1;
-            let (fm, _) = peek_front_matter(vfs, &rel);
-            let stem = stem_of(rel.file_name());
-            let (display_stem, numeric) = split_numeric_prefix(&stem);
-            let mut fm = fm.unwrap_or_default();
-            if let Some(title) = &declared.title {
-                fm.title = Some(title.clone());
-            }
-            root.files.push(DetectedChapter {
-                path: rel,
-                stem,
-                display_stem,
-                numeric,
-                is_readme: false,
-                fm: Some(fm),
-            });
-        }
-        if resolved > 0 {
-            sort_dir(&mut root);
-            return Some(("md-declared", root));
-        }
-        root.warn(Warning::new(
-            WarningCode::StructureAmbiguous,
-            None,
-            "no declared chapter resolved; falling back to structure detection",
-        ));
+    if detect_declared(vfs, entries, structure, &mut root) {
+        return Some(("md-declared", root));
     }
 
     let visible = visible_md_files(entries, structure);
     if visible.is_empty() {
         return None;
     }
+    let md_count = scan_visible(vfs, &visible, &mut root);
+    if md_count == 0 {
+        // 全部文件因深度超限被跳过——视为无 md 源（爆栈修复的兜底：
+        // 空书不能算匹配，否则下游产出一本 0 章的"成功"书）
+        return None;
+    }
+    sort_dir(&mut root);
 
+    let kind = if md_count == 1 && root.subdirs.is_empty() {
+        "md-file"
+    } else if root.subdirs.is_empty() {
+        "md-flat"
+    } else {
+        "md-tree"
+    };
+    Some((kind, root))
+}
+
+/// 规则 1：显式声明章逐条校验入树。至少一条解析成功时返回 true（调用
+/// 方以 "md-declared" 早退）；全部失败时记 fallback warning 返回 false，
+/// 继续结构探测。
+fn detect_declared(
+    vfs: &dyn Vfs,
+    entries: &[FileEntry],
+    structure: &StructureCfg,
+    root: &mut DetectedDir,
+) -> bool {
+    if structure.chapters.is_empty() {
+        return false;
+    }
+    let mut resolved = 0;
+    for declared in &structure.chapters {
+        let Ok(rel) = RelPath::new(&declared.path) else {
+            root.warn(Warning::new(
+                WarningCode::StructureAmbiguous,
+                None,
+                format!("declared chapter has invalid path: {}", declared.path),
+            ));
+            continue;
+        };
+        let exists = entries.iter().any(|e| e.path == rel);
+        let is_md = rel.file_name().to_lowercase().ends_with(".md");
+        if !exists || !is_md {
+            root.warn(Warning::new(
+                WarningCode::StructureAmbiguous,
+                None,
+                format!("declared chapter not found (or not .md): {}", declared.path),
+            ));
+            continue;
+        }
+        resolved += 1;
+        let (fm, _) = peek_front_matter(vfs, &rel);
+        let stem = stem_of(rel.file_name());
+        let (display_stem, numeric) = split_numeric_prefix(&stem);
+        let mut fm = fm.unwrap_or_default();
+        if let Some(title) = &declared.title {
+            fm.title = Some(title.clone());
+        }
+        root.files.push(DetectedChapter {
+            path: rel,
+            stem,
+            display_stem,
+            numeric,
+            is_readme: false,
+            fm: Some(fm),
+        });
+    }
+    if resolved > 0 {
+        sort_dir(root);
+        return true;
+    }
+    root.warn(Warning::new(
+        WarningCode::StructureAmbiguous,
+        None,
+        "no declared chapter resolved; falling back to structure detection",
+    ));
+    false
+}
+
+/// 回退探测的逐文件扫描：深度超限告警跳过、README 上提、子目录归置；
+/// 返回实际入树的 md 文件数（0 = 全部被深度跳过）。
+fn scan_visible(vfs: &dyn Vfs, visible: &[FileEntry], root: &mut DetectedDir) -> usize {
     let mut md_count = 0usize;
     for entry in visible {
         // 目录嵌套深度上限：探测树 / 排序 / nav 渲染 / Drop 全链是递归
@@ -343,7 +379,7 @@ fn detect(
             fm,
         };
         let dir = match entry.path.parent() {
-            None => &mut root,
+            None => &mut *root,
             Some(parent) => root.subdir_mut(parent.as_str()),
         };
         if chapter.is_readme && dir.readme.is_none() {
@@ -352,21 +388,7 @@ fn detect(
             dir.files.push(chapter);
         }
     }
-    if md_count == 0 {
-        // 全部文件因深度超限被跳过——视为无 md 源（爆栈修复的兜底：
-        // 空书不能算匹配，否则下游产出一本 0 章的"成功"书）
-        return None;
-    }
-    sort_dir(&mut root);
-
-    let kind = if md_count == 1 && root.subdirs.is_empty() {
-        "md-file"
-    } else if root.subdirs.is_empty() {
-        "md-flat"
-    } else {
-        "md-tree"
-    };
-    Some((kind, root))
+    md_count
 }
 
 /// 可见 md 文件：`.md` 扩展名（大小写不敏感）+ include/exclude + 点规则。
@@ -706,7 +728,8 @@ fn load_chapter(
 }
 
 /// comrak 渲染（mdbook 前端共用：三种来源进 pipeline 时同型，义务清单第 6 条）。
-pub(crate) fn render_markdown(md: &str, cfg: &MarkdownCfg) -> String {
+#[doc(hidden)]
+pub fn render_markdown(md: &str, cfg: &MarkdownCfg) -> String {
     let mut options = comrak::Options::default();
     options.extension.table = cfg.gfm;
     options.extension.strikethrough = cfg.gfm;
@@ -991,6 +1014,72 @@ mod tests {
     }
 
     #[test]
+    fn declared_chapters_short_circuit_to_md_declared() {
+        // 规则 1：声明全部解析成功 → kind="md-declared"，声明序即章序
+        // （目录排序不参与），declared.title 覆盖 FM title
+        use trans_epub_contract::config::DeclaredChapter;
+        let vfs = MemVfs::new()
+            .insert("02-b.md", "# B")
+            .insert("01-a.md", "# A");
+        let entries = vfs.walk().unwrap();
+        let cfg = StructureCfg {
+            chapters: vec![
+                DeclaredChapter {
+                    path: "02-b.md".into(),
+                    title: Some("乙".into()),
+                },
+                DeclaredChapter {
+                    path: "01-a.md".into(),
+                    title: None,
+                },
+            ],
+            ..Default::default()
+        };
+        let (kind, root) = detect(&vfs, &entries, &cfg).unwrap();
+        assert_eq!(kind, "md-declared");
+        let paths: Vec<&str> = root.files.iter().map(|f| f.path.as_str()).collect();
+        // 声明章同样过 sort_dir 统一排序（既有行为：数字前缀 01 < 02 胜过
+        // 声明书写序）；声明本身决定的只是"进不进、title 覆盖"
+        assert_eq!(paths, vec!["01-a.md", "02-b.md"]);
+        let titles: Vec<Option<&str>> = root
+            .files
+            .iter()
+            .map(|f| f.fm.as_ref().and_then(|m| m.title.as_deref()))
+            .collect();
+        assert_eq!(
+            titles,
+            vec![None, Some("乙")],
+            "声明 title 覆盖，无声明则 FM 原值（序随排序）"
+        );
+        assert!(root.warnings.is_empty());
+    }
+
+    #[test]
+    fn declared_chapters_all_missing_falls_back_to_structure() {
+        // 声明全部解析失败 → 记 warning 后回退结构探测（detect 拆分时
+        // 钉住这条"非早退"路径：resolved==0 必须继续走，不得产空书）
+        use trans_epub_contract::config::DeclaredChapter;
+        let vfs = MemVfs::new().insert("01-a.md", "# A");
+        let entries = vfs.walk().unwrap();
+        let cfg = StructureCfg {
+            chapters: vec![DeclaredChapter {
+                path: "ghost.md".into(),
+                title: None,
+            }],
+            ..Default::default()
+        };
+        let (kind, root) = detect(&vfs, &entries, &cfg).unwrap();
+        assert_eq!(kind, "md-file", "回退后按目录结构出书（单文件无子目录）");
+        assert!(
+            root.warnings
+                .iter()
+                .any(|w| w.message.contains("no declared chapter resolved")),
+            "fallback warning 必须在场: {:?}",
+            root.warnings
+        );
+    }
+
+    #[test]
     fn flat_numeric_ordering() {
         let vfs = MemVfs::new()
             .insert("10-advanced.md", "# Advanced")
@@ -1052,6 +1141,7 @@ mod tests {
         let env = LoadEnv {
             config: &ResolvedConfig::default(),
             progress: &NoProgress,
+            diag: None,
         };
         let book = MdFrontend
             .load(&Source::Vfs(std::sync::Arc::new(vfs)), &env)
@@ -1137,6 +1227,7 @@ mod tests {
         let env = LoadEnv {
             config: &config,
             progress: &progress,
+            diag: None,
         };
         MdFrontend
             .load(&Source::Vfs(std::sync::Arc::new(vfs)), &env)
@@ -1161,6 +1252,7 @@ mod tests {
         let env = LoadEnv {
             config: &config,
             progress: &NoProgress,
+            diag: None,
         };
         let book = MdFrontend
             .load(&Source::Vfs(std::sync::Arc::new(vfs)), &env)
@@ -1179,6 +1271,7 @@ mod tests {
         let env = LoadEnv {
             config: &config,
             progress: &NoProgress,
+            diag: None,
         };
         let book = MdFrontend
             .load(&Source::Vfs(std::sync::Arc::new(vfs)), &env)
@@ -1209,6 +1302,7 @@ mod tests {
         let env = LoadEnv {
             config: &config,
             progress: &NoProgress,
+            diag: None,
         };
         let book = MdFrontend
             .load(&Source::Vfs(std::sync::Arc::new(vfs)), &env)
@@ -1233,6 +1327,7 @@ mod tests {
         let env = LoadEnv {
             config: &config,
             progress: &NoProgress,
+            diag: None,
         };
         let book = MdFrontend
             .load(&Source::Vfs(std::sync::Arc::new(vfs)), &env)
@@ -1284,6 +1379,7 @@ mod tests {
         let env = LoadEnv {
             config: &config,
             progress: &NoProgress,
+            diag: None,
         };
         let book = MdFrontend
             .load(&Source::Vfs(std::sync::Arc::new(vfs)), &env)
@@ -1308,6 +1404,7 @@ mod tests {
         let env = LoadEnv {
             config: &config,
             progress: &NoProgress,
+            diag: None,
         };
         let book = MdFrontend
             .load(&Source::Vfs(std::sync::Arc::new(vfs)), &env)
@@ -1333,6 +1430,7 @@ mod tests {
             let env = LoadEnv {
                 config: &config,
                 progress: &NoProgress,
+                diag: None,
             };
             let book = MdFrontend
                 .load(&Source::Vfs(std::sync::Arc::new(vfs)), &env)

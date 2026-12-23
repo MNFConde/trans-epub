@@ -1,6 +1,6 @@
 # trans-epub
 
-markdown / mdBook / 静态文档站 → EPUB3 转换器。差异化是**编程文档保真**：构建期语法高亮、代码长行处理、mdBook 语义、链接改写——技术书导出后代码块依旧能读。
+markdown / mdBook / 静态文档站 / 非扫描版 PDF / EPUB → EPUB3 转换器。差异化是**编程文档保真**：构建期语法高亮、代码长行处理、mdBook 语义、链接改写——技术书导出后代码块依旧能读。
 
 ## 安装
 
@@ -27,7 +27,7 @@ trans-epub crawl https://example.com/docs/ --preset mkdocs
 
 ## 特性
 
-- **三前端归一**：散装 markdown 目录、mdBook 项目（SUMMARY.md 结构、`include` / `rustdoc_include` / `playground` 指令展开）、静态文档站（四预设 + 自定义选择器链）。
+- **五前端归一**：散装 markdown 目录、mdBook 项目（SUMMARY.md 结构、`include` / `rustdoc_include` / `playground` 指令展开）、静态文档站（四预设 + 自定义选择器链）、非扫描版 PDF（重排：书签分章、字号聚类标题、代码块、页眉页脚剔除）、EPUB（重整：半成品 EPUB 进、干净 EPUB3 出，reflowable-only）。
 - **构建期语法高亮**：syntect + bat 同源扩展语法集（TypeScript / TSX / TOML 等齐全），CSS 内嵌 EPUB，阅读器端零依赖。
 - **代码长线处理**：默认 `pre-wrap` 软换行，可选硬折行（`--wrap hard --wrap-width 92`）。
 - **链接改写**：书内互链转为 EPUB 内跳转，未入书链接绝对化保留，不再有死链。

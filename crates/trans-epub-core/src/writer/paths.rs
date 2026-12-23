@@ -118,11 +118,22 @@ pub fn assign_assets(assets: &BTreeMap<SourceKey, Asset>) -> BTreeMap<SourceKey,
             }
         };
         // 无扩展名的名字补上识别出的扩展名（manifest 的 media-type 要与
-        // 内容一致，文件名带扩展名对阅读器更友好）
-        let base = if base.contains('.') {
-            base
-        } else {
+        // 内容一致，文件名带扩展名对阅读器更友好）；扩展名与魔数嗅探
+        // 冲突时以嗅探为准——epubcheck 按扩展名判图，`.img` 装 PNG 内容
+        // 会被判 PKG-021 损坏（pdf 前端提取资产用 `.img` 占位走嗅探）
+        let base = if !base.contains('.') {
             format!("{base}.{}", media.ext)
+        } else {
+            let ext = base
+                .rsplit_once('.')
+                .map(|(_, e)| e.to_ascii_lowercase())
+                .unwrap_or_default();
+            if ext == media.ext {
+                base
+            } else {
+                let stem = base.rsplit_once('.').map_or(base.as_str(), |(s, _)| s);
+                format!("{stem}.{}", media.ext)
+            }
         };
         let unique = dedup_name(&base, &mut used);
         out.insert(

@@ -102,6 +102,14 @@ fn fonts_builtin_preset_embeds_subset_and_license_page() {
     let opf = utf8("OEBPS/content.opf", &output);
     assert!(opf.contains("application/font-sfnt"), "字体 manifest 登记");
     assert!(opf.contains("idref=\"font-license\""), "许可页进 spine");
+    // manifest href 钉字节（golden-testing.md 盲区补法）：href 须与 zip 实际
+    // 条目一致（OPF 相对路径 Fonts/…）——曾产出 Fonts/Fonts/ 双前缀，
+    // --embed-fonts 真书实证后修复（2026-11-14）
+    assert!(
+        opf.contains("id=\"font00\" href=\"Fonts/TransEpubMono-Regular.subset.ttf\""),
+        "字体 manifest href 应为 OPF 相对 Fonts/…：{opf}"
+    );
+    assert!(!opf.contains("Fonts/Fonts/"), "禁止 Fonts/Fonts/ 双前缀");
 }
 
 #[test]

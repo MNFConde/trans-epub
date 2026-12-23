@@ -1,7 +1,8 @@
 //! 规模边界四例（SQLite 巨量数据压测的对应物）：超长单行代码块、超大
 //! 章节数（万章 spine）、超深目录嵌套、CJK 扩展 B 4 字节码点过字体
 //! 子集——断言"不炸、产物结构正确"。规模取"能覆盖边界性质且 debug
-//! profile 秒级完成"的量级；性能悬崖监控不是目标（无基线需求）。
+//! profile 秒级完成"的量级；本文件只测边界性质，耗时基线归
+//! benches/hotspots.rs（criterion，docs/testing/organization.md 纪律）。
 
 use trans_epub_contract::config::{FontSource, FontSubsetMode, ResolvedConfig};
 use trans_epub_contract::testing::MemVfs;

@@ -11,6 +11,10 @@
 //! - `img[src]` / `source[src]`：命中就绪资产 → 改写；否则整体替换为
 //!   alt 文本占位（EPUB 不抓远程资源，悬空 src 过不了 epubcheck）。
 //!   `img` 无 alt 时补 `alt=""`（epubcheck 无障碍要求）。
+//! - `image`（SVG 包裹图像，2026-11-19 增；2026-12-23 改按标签选）：
+//!   命中资产改写 href/xlink:href（local 名同 href）；缺失降级为**剥
+//!   href**（`<image>` 无 href 合法，文本占位在 svg 内容模型内不合法，
+//!   与 img 分轨）。
 //!
 //! 路径规则来自 [`crate::writer::paths`]（与 writer 同源，改命名只动一处）。
 //! 绝对/`data:` URL 与前端登记口径一致：两侧都 `Url::parse` / `Url::join`
@@ -66,9 +70,10 @@ impl Pass for LinkRewrite {
                 };
                 let (target, frag) = refs::split_fragment(&href);
 
-                // 纯锚点（#x）：页内校验，落空降级为 "#"
+                // 纯锚点（#x）：页内校验，落空降级为 "#"；裸 "#"（空片段）
+                // 原样保留不告警（2026-12-24 二轮取证：源书常见 href="#"）
                 if target.is_empty() {
-                    if let Some(f) = frag {
+                    if let Some(f) = frag.filter(|f| !f.is_empty()) {
                         if resolve_anchor(f, own_anchors).is_none() {
                             ctx.reporter.report(Warning::new(
                                 WarningCode::LinkUnresolved,
@@ -147,7 +152,11 @@ impl Pass for LinkRewrite {
             }
 
             for img_id in dom::select_ids(html, sel_media()) {
-                let Some(src) = dom::get_attr(html, img_id, "src") else {
+                let is_svg_image = dom::tag_name(html, img_id).as_deref() == Some("image");
+                // svg <image> 用 href（svg2）/xlink:href（遗留），img/source 用 src
+                let src = dom::get_attr(html, img_id, "src")
+                    .or_else(|| dom::get_attr(html, img_id, "href"));
+                let Some(src) = src else {
                     continue;
                 };
                 let alt = dom::get_attr(html, img_id, "alt");
@@ -158,8 +167,17 @@ impl Pass for LinkRewrite {
                     continue;
                 };
                 if let Some(asset) = assigned.get(&key) {
-                    dom::set_attr(html, img_id, "src", &asset.href);
+                    let attr = if is_svg_image { "href" } else { "src" };
+                    dom::set_attr(html, img_id, attr, &asset.href);
                     ctx.stats.links_rewritten += 1;
+                } else if is_svg_image {
+                    ctx.reporter.report(Warning::new(
+                        WarningCode::LinkUnresolved,
+                        Some(chapter_source.clone()),
+                        format!("image not embedded: {src}"),
+                    ));
+                    dom::remove_attr(html, img_id, "href");
+                    ctx.stats.links_unresolved += 1;
                 } else {
                     let label = alt.unwrap_or_else(|| src.clone());
                     ctx.reporter.report(Warning::new(
@@ -205,7 +223,11 @@ fn sel_links() -> &'static Selector {
 
 fn sel_media() -> &'static Selector {
     static S: OnceLock<Selector> = OnceLock::new();
-    S.get_or_init(|| dom::selector("img[src], source[src]"))
+    // svg <image> 按标签选、不按 `image[href]`：带前缀属性（xlink:href）在
+    // 属性选择器下按命名空间匹配不命中（2026-12-23 实书取证——4 本外源书
+    // 的 SVG 封面引用全漏改写）；href / xlink:href 的 local 同为 href，
+    // 读写在下方按 local 名走 dom::get_attr/set_attr。
+    S.get_or_init(|| dom::selector("img[src], source[src], image"))
 }
 
 /// 引用解析结论：书内候选 / 外部（原样保留）/ 无法解析（原样保留）。
@@ -352,6 +374,27 @@ mod tests {
             resolve_key(&base, "../../up.md"),
             Resolved::Unresolved
         ));
+    }
+
+    /// svg `<image xlink:href>`：带前缀属性选择器不命中，改按标签选 + local 读写
+    /// （2026-12-23 实书取证——4 本外源书的 SVG 封面引用漏改写 → RSC-007）。
+    #[test]
+    fn svg_image_xlink_href_selected_by_tag_and_local_attr() {
+        let html = r#"<html><body><svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><image xlink:href="../Images/c.svg"/></svg></body></html>"#;
+        let mut doc = scraper::Html::parse_document(html);
+        let ids = dom::select_ids(&doc, sel_media());
+        assert_eq!(ids.len(), 1, "xlink:href 的 image 必须被选中");
+        assert_eq!(
+            dom::get_attr(&doc, ids[0], "href").as_deref(),
+            Some("../Images/c.svg")
+        );
+        dom::set_attr(&mut doc, ids[0], "href", "Images/c.svg");
+        let out = dom::serialize_fragment(&doc);
+        assert!(out.contains(r#"xlink:href="Images/c.svg""#), "{out}");
+        assert!(
+            !out.contains(r#" href="Images/c.svg""#),
+            "前缀保留、不新增裸 href：{out}"
+        );
     }
 
     /// 媒体键：跨源绝对图也是资产键；Url 世界相对图 join。

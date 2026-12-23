@@ -6,18 +6,21 @@
 //! 已有组件零改动。I/O 全部经 [`Io`] 注入，core 不自建任何 I/O。
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use trans_epub_contract::config::ResolvedConfig;
 use trans_epub_contract::error::BuildError;
-use trans_epub_contract::frontend::{Frontend, LoadEnv, Outline, Probe};
+use trans_epub_contract::frontend::{DiagSink, Frontend, LoadEnv, Outline, Probe};
 use trans_epub_contract::ir::AssetData;
 use trans_epub_contract::progress::ProgressSink;
 use trans_epub_contract::source::{Fetcher, Source};
-use trans_epub_contract::writer::{BuildOutput, BuildReport, BuildStats, Writer};
+use trans_epub_contract::writer::{BuildOutput, BuildReport, BuildStats, PassTiming, Writer};
 
 use crate::dom::BookDom;
+use crate::frontends::epub::EpubFrontend;
 use crate::frontends::md::MdFrontend;
 use crate::frontends::mdbook::MdbookFrontend;
+use crate::frontends::pdf::PdfFrontend;
 use crate::frontends::web::WebFrontend;
 use crate::pipeline::{AssetResolve, CodeWrap, Fonts, Highlight, LinkRewrite, Pass, PassCtx};
 use crate::reporter::Reporter;
@@ -30,11 +33,14 @@ pub struct Io {
 }
 
 pub struct Converter {
-    /// 注册顺序 = probe 优先级（默认 mdbook → md → web；web 只吃 Pages 源）。
+    /// 注册顺序 = probe 优先级（默认 mdbook → md → web → pdf → epub）。
     frontends: Vec<Box<dyn Frontend>>,
     /// 顺序 = 执行顺序（顺序契约见 20-core.md 的表）。
     passes: Vec<Box<dyn Pass>>,
     writer: Box<dyn Writer>,
+    /// 维测日志 sink（None = 关闭）：pass 耗时行 + 前端诊断行，
+    /// 与 warning 通道完全独立（10-contracts「LoadEnv.diag」）。
+    diag: Option<DiagSink>,
 }
 
 impl Default for Converter {
@@ -44,13 +50,15 @@ impl Default for Converter {
 }
 
 impl Converter {
-    /// 默认装配：mdbook → md → web 前端 + 标准 pass 链 + epub3 writer。
+    /// 默认装配：mdbook → md → web → pdf → epub 前端 + 标准 pass 链 + epub3 writer。
     pub fn new() -> Self {
         Self {
             frontends: vec![
                 Box::new(MdbookFrontend),
                 Box::new(MdFrontend),
                 Box::new(WebFrontend),
+                Box::new(PdfFrontend),
+                Box::new(EpubFrontend),
             ],
             passes: vec![
                 Box::new(AssetResolve),
@@ -60,6 +68,7 @@ impl Converter {
                 Box::new(Fonts),
             ],
             writer: Box::new(Epub3Writer),
+            diag: None,
         }
     }
 
@@ -78,6 +87,12 @@ impl Converter {
     /// 替换 writer（新输出格式扩展点）。
     pub fn with_writer(mut self, writer: Box<dyn Writer>) -> Self {
         self.writer = writer;
+        self
+    }
+
+    /// 装配维测日志 sink（`--diag` / `TRANS_EPUB_DIAG` 由壳层决定）。
+    pub fn with_diag(mut self, sink: DiagSink) -> Self {
+        self.diag = Some(sink);
         self
     }
 
@@ -110,7 +125,7 @@ impl Converter {
             .collect::<Vec<_>>();
         let Some((frontend, _)) = matched.first() else {
             return Err(BuildError::Source(
-                "no frontend matched the input (mdbook / loose markdown / crawled pages supported)"
+                "no frontend matched the input (mdbook / loose markdown / static site / pdf / epub supported)"
                     .into(),
             ));
         };
@@ -121,11 +136,13 @@ impl Converter {
             &LoadEnv {
                 config,
                 progress: io.progress.as_ref(),
+                diag: self.diag.clone(),
             },
         )?;
 
         let mut dom = BookDom::from_book(book);
         let mut stats = BuildStats::default();
+        let mut pass_timings = Vec::new();
         // 容忍轨上报单点：pass 经 ctx.reporter 上报（实时镜像即刻发生），
         // pass 边界把批次并入权威 vec——顺序与 pass 执行序一致，两路不分叉
         let mut pass_warnings = Vec::new();
@@ -143,7 +160,16 @@ impl Converter {
                 stats: &mut stats,
                 reporter: Reporter::new(&mut pass_warnings, io.progress.as_ref()),
             };
+            let started = Instant::now();
             pass.run(&mut dom, &mut ctx)?;
+            let ms = started.elapsed().as_millis() as u64;
+            if let Some(diag) = &self.diag {
+                diag(&format!("pass {} {}ms", pass.name(), ms));
+            }
+            pass_timings.push(PassTiming {
+                name: pass.name().to_string(),
+                ms,
+            });
             dom.warnings.append(&mut pass_warnings);
         }
 
@@ -168,6 +194,7 @@ impl Converter {
             report: BuildReport {
                 warnings: book.warnings,
                 stats,
+                pass_timings,
             },
         })
     }

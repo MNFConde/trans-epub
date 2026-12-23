@@ -54,6 +54,18 @@ pub(crate) fn convert_config_with_fetcher(
         .expect("conversion succeeds")
 }
 
+/// Result 版转换入口：错误路径测试用（pdf 扫描版拒绝等致命轨）。
+pub(crate) fn try_convert(
+    name: &str,
+) -> Result<BuildOutput, trans_epub_contract::error::BuildError> {
+    let vfs = MemVfs::from_dir(format!("{FIXTURES}/{name}")).expect("fixture dir readable");
+    let io = Io {
+        fetcher: Arc::new(MockFetcher::new()),
+        progress: Arc::new(NoProgress),
+    };
+    Converter::new().convert(&Source::Vfs(Arc::new(vfs)), &ResolvedConfig::default(), &io)
+}
+
 /// 直接给定 Vfs 的转换入口（规模边界测试构造内存书源用）。
 pub(crate) fn convert_vfs(vfs: MemVfs, config: ResolvedConfig) -> BuildOutput {
     let io = Io {

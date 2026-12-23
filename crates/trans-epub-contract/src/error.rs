@@ -61,6 +61,28 @@ pub enum WarningCode {
     /// 字体管线降级（2026-10-30 增）：下载/校验/子集/改名任一步失败——
     /// 能降级的回落 preset 子集或跳过内嵌并继续，不中止构建。
     FontFallback,
+    /// pdf 前端乱码防线（2026-10-31 增）：控制字符/U+FFFD/私用区占比超阈值——
+    /// 源多半缺 ToUnicode 或编码异常，照常出书但读者会见到乱码。
+    PdfGarbledText,
+    /// pdf 表格区域放弃语义重建（2026-10-31 增）：一期按区域截图降级。
+    PdfTableSkipped,
+    /// pdf 矢量插图降级为区域位图（2026-10-31 增）。
+    PdfVectorRasterized,
+    /// pdf 页眉/页脚/页码跨页重复模式剔除（2026-10-31 增）：汇总一条，含剔除行数。
+    PdfNoiseStripped,
+    /// pdf 内部 GoTo 链接未能解析为书内锚点，降级纯文本（2026-10-31 增）。
+    PdfLinkDegraded,
+    /// pdf 装饰区域剔除（2026-11-01 增）：浅底纹/同位水印不截图，文字照常提取。
+    PdfDecorSkipped,
+    /// epub 前端单章解析失败跳过（2026-11-19 增）：义务 5——坏章不中止，
+    /// 汇总一条含跳过清单的 warning；全部章失败才落致命轨。
+    EpubChapterSkipped,
+    /// epub 前端资源缺失（2026-11-19 增）：manifest 声明或正文引用的资源
+    /// 在 zip 容器中无字节（或被加密）——登记 Missing 降级继续。
+    EpubAssetMissing,
+    /// epub 前端 linear="no" spine 条目跳过（2026-11-19 增）：非正文流
+    /// 语义，汇总一条含条目清单的 warning。
+    EpubLinearSkipped,
 }
 
 impl WarningCode {
@@ -78,6 +100,15 @@ impl WarningCode {
             WarningCode::DuplicateSource => "duplicate-source",
             WarningCode::HighlightSkipped => "highlight-skipped",
             WarningCode::FontFallback => "font-fallback",
+            WarningCode::PdfGarbledText => "pdf-garbled-text",
+            WarningCode::PdfTableSkipped => "pdf-table-skipped",
+            WarningCode::PdfVectorRasterized => "pdf-vector-rasterized",
+            WarningCode::PdfNoiseStripped => "pdf-noise-stripped",
+            WarningCode::PdfLinkDegraded => "pdf-link-degraded",
+            WarningCode::PdfDecorSkipped => "pdf-decor-skipped",
+            WarningCode::EpubChapterSkipped => "epub-chapter-skipped",
+            WarningCode::EpubAssetMissing => "epub-asset-missing",
+            WarningCode::EpubLinearSkipped => "epub-linear-skipped",
         }
     }
 }
@@ -108,6 +139,15 @@ mod tests {
             (WarningCode::DuplicateSource, "duplicate-source"),
             (WarningCode::HighlightSkipped, "highlight-skipped"),
             (WarningCode::FontFallback, "font-fallback"),
+            (WarningCode::PdfGarbledText, "pdf-garbled-text"),
+            (WarningCode::PdfTableSkipped, "pdf-table-skipped"),
+            (WarningCode::PdfVectorRasterized, "pdf-vector-rasterized"),
+            (WarningCode::PdfNoiseStripped, "pdf-noise-stripped"),
+            (WarningCode::PdfLinkDegraded, "pdf-link-degraded"),
+            (WarningCode::PdfDecorSkipped, "pdf-decor-skipped"),
+            (WarningCode::EpubChapterSkipped, "epub-chapter-skipped"),
+            (WarningCode::EpubAssetMissing, "epub-asset-missing"),
+            (WarningCode::EpubLinearSkipped, "epub-linear-skipped"),
         ];
         for (code, name) in table {
             assert_eq!(code.as_str(), name);

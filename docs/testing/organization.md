@@ -32,6 +32,15 @@ authoring_mode: ai_generated
 | 用户路径端到端 | `cli tests/e2e/` | `e2e/convert.rs` |
 | 依赖红线 | `core tests/arch/` | `arch/deps.rs` |
 | fuzz 目标 | crate 根 `fuzz/`（cargo-fuzz 惯例），不进 tests/ | —— |
+| 微基准 | crate 根 `benches/`（criterion，见下节纪律） | `core benches/hotspots.rs` |
+
+## 微基准纪律（criterion，2026-11-03 增）
+
+- **何时跑**：性能敏感改动前后各一轮（判据阈值调整、热点函数重构、数据结构变更），对比 criterion 自动历史基线（`target/criterion`，`.gitignore` 已盖 `/target` 不入库）；`cargo bench -p trans-epub-core`。
+- **CI 不设 bench job**：CI 机器噪声大且基线无持久化意义，基线只在开发机本地演进；门禁（fmt/clippy `--all-targets`/MSRV `--all-targets`）会编译 bench 代码，语法与 lint 覆盖照常发生。
+- **组织**：单文件 `benches/hotspots.rs` + 显式 `[[bench]] name = "hotspots" harness = false`（匹配 crate `autotests = false` 显式声明纪律）；criterion 字面版本 "0.5"（workspace 无统一依赖表先例）。
+- **可见性口径**：被基准的内部热点函数以 `#[doc(hidden)] pub` 放宽——非承诺 API，语义化版本不为其背书；行为语义仍由既有测试钉死，bench 只测耗时。
+- **基线数字不入库**：耗时与机器相关，文档不记绝对值；结论（"X 比 Y 快/回归 Z%"）进 cairn 或 commit 信息。
 
 ## 组织三规则
 
@@ -51,7 +60,8 @@ authoring_mode: ai_generated
 
 - 修复提交里同时包含触发原缺陷的输入（截断字节 / 越界声明 / 篡改内容 / 异常 href），断言修复后的行为（拒绝 / 降级 / None），不是只测 happy path；
 - 测试名或注释指回缺陷背景（如"修复前这里是裸切片 panic"），保留考古线索；
-- 现行案例：robots 误拒（`fetch_direct` 三处代码曾零测试，2026-10 补 `fetch_direct_skips_robots_while_fetch_stay_bound`）、ttf name 表越界 panic（2026-10 修复随负例组）。
+- 现行案例：robots 误拒（`fetch_direct` 三处代码曾零测试，2026-10 补 `fetch_direct_skips_robots_while_fetch_stay_bound`）、ttf name 表越界 panic（2026-10 修复随负例组）；
+- **批量改写（perl/脚本）会静默丢测试属性**：一条测试函数丢了 `#[test]` 就从未运行过且门禁全绿（2026-11-02 实证，graphics.rs 一条补回即过）——探测器是 `cargo clippy --all-targets` 的 dead_code 警告（`fn xxx is never used`）；批量改写后该警告必须清零，出现即查是不是测试没了 `#[test]`。
 
 ## 故障注入与已知不可测项
 

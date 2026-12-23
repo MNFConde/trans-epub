@@ -85,6 +85,7 @@ fn commonmark_spec_examples_parse_with_fidelity() {
             &LoadEnv {
                 config: &config,
                 progress: &progress,
+                diag: None,
             },
         ) {
             Ok(draft) => draft,

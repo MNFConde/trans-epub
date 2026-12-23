@@ -13,8 +13,19 @@ data-url = "0.3.2"
 ego-tree = "0.11"
 # web 前端编码链（content_type charset > meta 嗅探 > UTF-8）
 encoding_rs = "0.8"
+# pdf 前端引擎（非扫描版重排；捆绑 MuPDF C 源自包含构建——构建期 bindgen
+# 需 libclang；AGPL 与项目同源，口径 10-contracts.md「pdf 前端」）。
+# git 钉版而非 crates.io 0.7.0：0.7.0 在 MSVC 上编译不过（device/native.rs
+# 缺 max_align_t，master d03a171 已修未发版）；crates.io 暂缓（ADR 0013），
+# 未来发版后可切回。base14-fonts 必开——master 把 base-14 字体做成 feature，
+# 关掉则非内嵌 Helvetica 等文本提取为空（fixture golden 钉此行为）。
+mupdf = { git = "https://github.com/messense/mupdf-rs", rev = "d03a17106e0164fe84c6e7fbe415cda20297825f", default-features = false, features = ["base14-fonts"] }
 globset = "0.4"
 html5ever = "0.40"
+# epub 前端结构 XML 解析（container.xml / OPF / ncx / encryption.xml）——
+# html5ever 是 HTML 解析器，会吞 XML 自闭合 <item/> 的斜杠致包文档结构
+# 嵌套错乱，不可用于此面（口径 10-contracts.md「epub 前端」）
+quick-xml = "0.38"
 scraper = { version = "0.29", features = ["deterministic"] }
 sha2 = "0.11"
 # exact 子集模式：char→glyph 映射（ttf-parser）+ 轮廓子集化（subsetter，
@@ -36,7 +47,15 @@ trans-epub-contract = { path = "../trans-epub-contract", features = ["test-util"
 # CommonMark spec 语料批测（behavior/commonmark_spec.rs）
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# 微基准（docs/testing/organization.md「微基准纪律」）：只进 dev 面不进
+# 发布产物；MSRV 门 --all-targets 会编译 bench，criterion 0.5 MSRV 1.70 兼容
+criterion = "0.5"
 
 [[test]]
 name = "integration"
 path = "tests/main.rs"
+
+[[bench]]
+name = "hotspots"
+path = "benches/hotspots.rs"
+harness = false

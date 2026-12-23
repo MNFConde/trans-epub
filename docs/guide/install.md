@@ -4,7 +4,7 @@ status: active
 summary: "安装指南：GitHub Releases 预编译二进制（win/linux/mac × x64/arm64）、cargo install --git、源码构建（Rust 1.85+）三种方式"
 tags: [trans-epub, guide, install]
 created: 2026-10-25
-updated: 2026-10-25
+updated: 2026-11-20
 related: ["README.md", "cli.md"]
 authoring_mode: ai_generated
 ---
@@ -40,4 +40,4 @@ cargo build --release
 # 产物：target/release/trans-epub
 ```
 
-需要 Rust 1.85+（MSRV 由仓库根 `Cargo.toml` 的 `rust-version` 声明，cargo 会拒绝过旧工具链）。
+需要 Rust 1.85+（MSRV 由仓库根 `Cargo.toml` 的 `rust-version` 声明，cargo 会拒绝过旧工具链）。pdf 前端的 MuPDF C 源在构建期编译，另需 C/C++ 编译器与 libclang（bindgen）：Linux `apt install build-essential libclang-dev`；Windows 需 VS Build Tools（C++ 工作负载）+ LLVM（`scoop install llvm`）；macOS Xcode CLT 自带。预编译二进制无此要求。 EPUB 输入侧无额外系统依赖（zip + quick-xml 纯 Rust，musl 同源）。

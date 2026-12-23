@@ -1,16 +1,16 @@
 ---
 type: architecture
 status: active
-summary: "trans-epub 三前端（均已落地）：md（结构探测六规则+声明覆盖+comrak 方言）、mdbook（SUMMARY 自解析不拍平+指令展开表）、web（Pages 顺序即书序+选择器预设+language class 存活+编码链）；前端选择协调与各前端的 golden fixtures 要求"
+summary: "trans-epub 五前端：md（结构探测六规则+声明覆盖+comrak 方言）、mdbook（SUMMARY 自解析不拍平+指令展开表）、web（Pages 顺序即书序+选择器预设+language class 存活+编码链）、pdf（mupdf 重排）、epub（重整路线）；前端选择协调与各前端的 golden fixtures 要求"
 tags: [trans-epub, architecture, frontend, md, mdbook, web, comrak]
 contains: [design]
 created: 2026-10-24
-updated: 2026-10-26
+updated: 2026-12-24
 related: ["../requirements.md", "10-contracts.md", "20-core.md"]
 authoring_mode: ai_generated
 ---
 
-# 源归一前端（md / mdbook / web）
+# 源归一前端（md / mdbook / web / pdf / epub）
 
 ## 总则
 
@@ -94,9 +94,40 @@ include 的 path 以 src 根（SUMMARY 所在目录）为基经 RelPath 校验�
 
 Url 世界章节的 `a[href]` 解析：相对引用以页面 URL join 成绝对 URL；**同源**（scheme+authority 一致）绝对 http(s) 链接也算书内候选——文档站内链常以绝对 URL 书写；`//host` 协议相对补全后同判。命中章节/资产照常改写；**未入书的同源链接绝对化保留**（站外仍可点）+ `LinkUnresolved` warning，不像 Path 世界那样降级纯文本（悬空相对引用会过不了 epubcheck，绝对化两全）。跨源与 mailto: 等原样保留。
 
+## pdf 前端（2026-10-31 落地）
+
+非扫描版 PDF → EPUB 重排。引擎 `mupdf` 0.7（`default-features = false`，捆绑 MuPDF 1.27.1 C 源；AGPL 与项目同源）；契约与阈值口径在 10-contracts.md「pdf 前端」，本节记实现形态。代码 `frontends/pdf/` 子模块：`extract.rs`（mupdf → 页面中间模型：行/字符/字号/字体/图块）、`restore.rs`（文字复原）、`noise.rs`（页眉页脚剔除）、`structure.rs`（XY-cut + 聚类 + HTML 生成）、`graphics.rs`（渲染差分图形区域 + 截图）。
+
+### probe / 章节
+
+walk 命中恰好一个 `.pdf` → `kind: "pdf"`，outline = 书签树（`Document::outlines()`，不解析页面内容）；无书签或解析失败 → 单项（题取 metadata title，空或 `"(anonymous)"` 回退文件名 stem）。load 分章按书签顶层项（dest 页 + XYZ/FitH 的 y 页内切分）；章内标题由字号聚类重新生成（书签只管分章与 toc，不产 heading）。`Chapter.source` 统一为 PDF 文件 Path 键。
+
+### load 管线（页 → 块 → 书）
+
+1. 逐页 `to_text_page` 提字符（`char/origin/size/font`）与图块（嵌入图原字节登记 assets）；行内空格按字符 x 间隙 > 0.25×字号重建（CJK 不插）。
+2. 行 → 段：字号/字体一致性 + 垂直间距；跨行复原（去断词、连字规范化 U+FB00–FB06）。
+3. XY-cut 定阅读顺序；页眉页脚带（±8% 外沿）跨页重复模式剔除（页数 ≥ 3 才启用）+ 位置系列剔除（同奇偶页同带同 y 档的短行，不比文本——节级页脚，2026-11-02 增）。
+4. 结构标注：字号相对聚类 → h1/h2/h3（候选 = 正文×1.08 的短单行；2026-11-02 更正文档漂移 1.15→1.08）+ 粗体层（字号拉平的机翻书：粗体独立短行按上行距判标题——**不看下行距**，机翻把标题框叠进下一段是常态；层级 = min(3, 字号档数+1)，2026-11-02 增、同日 v2）；等宽字体连续行 → `<pre><code>`（剥 `XXXXXX+` 子集前缀判定）。
+5. 图形区域：pixmap 与文字 quad 粗网格掩码差分的连通域——直线占比高判表格（区域截图 + warning），否则矢量插图（区域截图 + warning）；区域内文字剔除按墨迹核心 rect（直线 run 骨架）判，框外满宽正文行不剔（2026-11-02 增）。
+6. 汇总检查：乱码比例（>5% → warning）；噪音剔除后正文字符数 = 0 → 致命轨"疑似扫描版需 OCR"。
+
+HTML 输出契约：`<h1..h3 id>`（slug 去重同算法）/ `<p>` / `<pre><code>` / `<img src>`（assets Path 键）/ `<a href>`（URI 原样；GoTo 解析成书内 `#slug`，失败纯文本 + warning）。单页提取失败 → warning 跳页继续。与 pass 链的配合：highlight pass 只碰 `language-X` 类（pdf 代码块无语言标注，静默跳过）；link-rewrite 只见 URI 与 `#anchor`，Path 世界既有语义自然兼容。
+
+## epub 前端（2026-11-19 实施落地）
+
+EPUB → BookDraft 重整（reflowable-only 第一档："半成品 EPUB 进、干净 EPUB3 出"）。契约与阈值口径在 10-contracts.md「epub 前端」，本节记实现形态。代码 `frontends/epub/` 五模块：`container.rs`（zip 准入/兜底双层：条目名 RelPath 化防穿越、条目数 ≤4096、声明解压总量 ≤256MiB、流式累计限额读后复核——重复条目名由 zip 7.x IndexMap 解析层去重不设防；encryption 判定：spine 内容文档被非字体算法加密 → 致命轨，字体混淆条目跳过）、`opf.rs`（quick-xml 解析 OPF2/OPF3 同形结构：manifest/spine/dc:*/封面两代惯例 + container.xml rootfile + encryption.xml）、`toc.rs`（EPUB3 nav.xhtml 走 scraper 容错 / EPUB2 ncx 走 quick-xml，嵌套不拍平）、`clean.rs`（body 抽取 + 全丢清洗：属性白名单（2026-12-23 实书取证补：语义/结构/合法排版属性才留，Calibre 自定义属性、`align`、百分比 `width` 等外来与排版属性全剥）+ 呈现元素 `center`/`font`/`big`/`tt`/`strike` 去标签留子节点 + 章内重复 id 去重（保首次）+ XHTML 自闭合归一（非 void 元素 `<tag .../>` 先展开成 `<tag ...></tag>`，否则 HTML5 解析把 `<a/>` 当开标签吞后续正文）+ 未知元素去标签留子节点（svg/mathml 命名空间子树保留）+ style/on*/epub:type 剥除——epub:type 不按 local 剥否则误杀 `<ol type="a">`；BOM 嗅探解码 UTF-8/UTF-16）、`mod.rs`（EpubFrontend 编排）。
+
+### 编址与链接（实测结论）
+
+`Chapter.source` 与资产键统一 zip 内部路径编址——跨章引用/锚点经 link-rewrite Path 世界语义零改动解析（`Text/ch2.xhtml#sec` → 书内 `ch00002.xhtml#sec`）。实测需扩一处：svg `<image href>` 不在 `img[src]`/`source[src]` 面内，link-rewrite 已扩（缺失降级剥 href——svg 内容模型不吃文本占位）。**2026-12-23 实书取证修**：`<image xlink:href>` 带命名空间前缀，属性选择器 `image[href]` 不命中（scraper 按命名空间匹配），改按标签 `image` 选择、属性按 local name 读写（前缀保留）——4 本外源书 SVG 封面引用曾漏改写致 epubcheck RSC-007。**序列化层两处连带**（都由 epubcheck 门实证后修）：dom.rs 外来命名空间就地声明 xmlns（跳过 html5ever 空-prefix 的源 xmlns 属性，否则 `:xmlns` 非法形态 RSC-016）；writer 章条目按内容推断 `properties="svg"/"mathml"`（OPF-014）。
+
+### 资产与章题
+
+资产**引用驱动**登记（img src / svg image href → zip 提取字节 → Owned；css/字体全丢口径不登记；缺失 → Missing + warning）。封面 = manifest cover-image 属性（EPUB3）> `<meta name="cover">`（EPUB2）。章题链 = toc 条目 > 章 XHTML 首个 h1 > 文件名 stem；`linear="no"` spine 条目跳过 + 汇总 warning；dc:* 元数据源内优先、配置兜底。dogfood：六本自产 golden 产物喂回转出全部成功（behavior dogfood 测试钉）。夹具 18 本入库 `fixtures/epub/`（gen-epub-fixtures.py），golden 第 7 本 epub.epub，epubcheck 七本全绿。
+
 ## 前端选择协调
 
-注册顺序即优先级：**mdbook → md → web**（默认注册序全量落地）。mdbook 先探（发现 book.toml/SUMMARY.md 即接管，散装 md 规则不会误吃 mdBook 项目）；web 只认 Pages 源，md / mdbook 只认 Vfs 源，互不冲突。多命中属正常（散装 md 目录同时也是"一堆 md 文件"），取第一个，其余作为 alternatives 呈现给壳层。
+注册顺序即优先级：**mdbook → md → web → pdf → epub**（默认注册序全量落地）。mdbook 先探（发现 book.toml/SUMMARY.md 即接管，散装 md 规则不会误吃 mdBook 项目）；web 只认 Pages 源，md / mdbook / pdf / epub 只认 Vfs 源，互不冲突（pdf 只吃恰好一个 `.pdf` 的 Vfs，epub 只吃恰好一个 `.epub` 且 container.xml 实证的 Vfs，探测面与其他前端不相交）。多命中属正常（散装 md 目录同时也是"一堆 md 文件"），取第一个，其余作为 alternatives 呈现给壳层。
 
 ## golden fixtures 要求
 
@@ -105,3 +136,5 @@ Url 世界章节的 `a[href]` 解析：相对引用以页面 URL join 成绝对 
 | md | 纯平铺排序、数字前缀、嵌套目录树、README 上提、front matter order/title、含表格/脚注/admonition/任务列表的方言样本、本地+远程+data: 图片 |
 | mdbook | 嵌套 SUMMARY（≥3 层）、part 标题、draft 章、include 区间语法、rustdoc_include 锚点、hide 行、缺失 include 目标 |
 | web | 四个预设各一组样本页（`fixtures/web/presets/`）+ 脏 HTML 边角集（golden 样书 `web`：缺 main/article 的 `.markdown-body` 页、代码块无 language class、相对/绝对/同源绝对混合链接、非 UTF-8 编码页、重复 URL、非 HTML 资源） |
+| pdf | 书签两章 + 字号三级标题 + 等宽代码块 + 断词/连字 + CJK 无空格 + URI/GoTo 链接 + 嵌入图（golden 字节级）；纯图扫描样（致命轨负例）；双栏页（XY-cut）；表格页（放弃语义重建 + warning）；无书签单章样（`fixtures/pdf/`，生成脚本 `scripts/gen-pdf-fixtures.py`） |
+| epub | 合法 EPUB3（nav）+ 合法 EPUB2（ncx-only）+ 脏 CSS 样 + DRM 样（spine 加密致命轨）+ 字体混淆样（跳过继续）+ 畸形 zip 组（zip-slip/条目超限/谎报 sizes/流式超限/截断）+ SVG 包裹图像 + multi 负例（probe 0/≥2）；golden 输入样书（nav/封面/代码块/跨章链接/脚注/SVG）（`fixtures/epub/`，生成脚本 `scripts/gen-epub-fixtures.py`） |

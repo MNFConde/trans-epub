@@ -23,11 +23,22 @@ pub struct BuildOutput {
     pub report: BuildReport,
 }
 
-/// 转换报告：warning 汇总 + 统计。
+/// 转换报告：warning 汇总 + 统计 + per-pass 耗时。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub struct BuildReport {
     pub warnings: Vec<Warning>,
     pub stats: BuildStats,
+    pub pass_timings: Vec<PassTiming>,
+}
+
+/// 单个 pass 的耗时（性能量化地基第一层，10-contracts「输出侧」口径：
+/// 只覆盖 pass 链，probe/load/write 不收）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub struct PassTiming {
+    pub name: String,
+    pub ms: u64,
 }
 
 /// 转换统计。

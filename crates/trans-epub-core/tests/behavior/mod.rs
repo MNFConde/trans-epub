@@ -4,12 +4,16 @@
 pub mod asset_faults;
 pub mod code_wrap;
 pub mod commonmark_spec;
+pub mod diag;
+pub mod epub;
 pub mod fonts;
 pub mod highlight_faults;
 pub mod md;
 pub mod mdbook;
 pub mod mdbook_faults;
+pub mod pdf;
 pub mod reporter;
 pub mod scale;
+pub mod timings;
 pub mod web;
 pub mod web_dirty;
