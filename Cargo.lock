@@ -2711,7 +2711,7 @@ dependencies = [
 
 [[package]]
 name = "trans-epub-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "ctrlc",
@@ -2727,7 +2727,7 @@ dependencies = [
 
 [[package]]
 name = "trans-epub-contract"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -2737,7 +2737,7 @@ dependencies = [
 
 [[package]]
 name = "trans-epub-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "comrak",
  "criterion",
@@ -2764,7 +2764,7 @@ dependencies = [
 
 [[package]]
 name = "trans-epub-fetch"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "globset",
  "reqwest",
