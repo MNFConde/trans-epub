@@ -63,13 +63,13 @@ jobs:
   proxy-immunity:
     name: 代理环境回归（测试不受系统代理影响）
     runs-on: ubuntu-24.04
+    # GitHub Actions 的 env 键按大小写不敏感校验：大小写成对写会判重键、
+    # 整个 workflow 直接不启动（2026-12-23 排查：0s failure / workflow file
+    # issue）。大写键在 Unix 下已足够被 reqwest 等读取，不再重复小写键。
     env:
       HTTP_PROXY: http://127.0.0.1:9
       HTTPS_PROXY: http://127.0.0.1:9
-      http_proxy: http://127.0.0.1:9
-      https_proxy: http://127.0.0.1:9
       NO_PROXY: ""
-      no_proxy: ""
     steps:
       - uses: actions/checkout@v4
 
