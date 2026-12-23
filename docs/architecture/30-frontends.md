@@ -5,7 +5,7 @@ summary: "trans-epub 五前端：md（结构探测六规则+声明覆盖+comrak 
 tags: [trans-epub, architecture, frontend, md, mdbook, web, comrak]
 contains: [design]
 created: 2026-10-24
-updated: 2026-11-19
+updated: 2026-12-24
 related: ["../requirements.md", "10-contracts.md", "20-core.md"]
 authoring_mode: ai_generated
 ---
@@ -115,7 +115,7 @@ HTML 输出契约：`<h1..h3 id>`（slug 去重同算法）/ `<p>` / `<pre><code
 
 ## epub 前端（2026-11-19 实施落地）
 
-EPUB → BookDraft 重整（reflowable-only 第一档："半成品 EPUB 进、干净 EPUB3 出"）。契约与阈值口径在 10-contracts.md「epub 前端」，本节记实现形态。代码 `frontends/epub/` 五模块：`container.rs`（zip 准入/兜底双层：条目名 RelPath 化防穿越、条目数 ≤4096、声明解压总量 ≤256MiB、流式累计限额读后复核——重复条目名由 zip 7.x IndexMap 解析层去重不设防；encryption 判定：spine 内容文档被非字体算法加密 → 致命轨，字体混淆条目跳过）、`opf.rs`（quick-xml 解析 OPF2/OPF3 同形结构：manifest/spine/dc:*/封面两代惯例 + container.xml rootfile + encryption.xml）、`toc.rs`（EPUB3 nav.xhtml 走 scraper 容错 / EPUB2 ncx 走 quick-xml，嵌套不拍平）、`clean.rs`（body 抽取 + 全丢清洗：属性白名单（2026-12-23 实书取证补：语义/结构/合法排版属性才留，Calibre 自定义属性、`align`、百分比 `width` 等外来与排版属性全剥）+ 呈现元素 `center`/`font`/`big`/`tt`/`strike` 去标签留子节点 + 章内重复 id 去重（保首次）+ style/on*/epub:type 剥除——epub:type 不按 local 剥否则误杀 `<ol type="a">`；BOM 嗅探解码 UTF-8/UTF-16）、`mod.rs`（EpubFrontend 编排）。
+EPUB → BookDraft 重整（reflowable-only 第一档："半成品 EPUB 进、干净 EPUB3 出"）。契约与阈值口径在 10-contracts.md「epub 前端」，本节记实现形态。代码 `frontends/epub/` 五模块：`container.rs`（zip 准入/兜底双层：条目名 RelPath 化防穿越、条目数 ≤4096、声明解压总量 ≤256MiB、流式累计限额读后复核——重复条目名由 zip 7.x IndexMap 解析层去重不设防；encryption 判定：spine 内容文档被非字体算法加密 → 致命轨，字体混淆条目跳过）、`opf.rs`（quick-xml 解析 OPF2/OPF3 同形结构：manifest/spine/dc:*/封面两代惯例 + container.xml rootfile + encryption.xml）、`toc.rs`（EPUB3 nav.xhtml 走 scraper 容错 / EPUB2 ncx 走 quick-xml，嵌套不拍平）、`clean.rs`（body 抽取 + 全丢清洗：属性白名单（2026-12-23 实书取证补：语义/结构/合法排版属性才留，Calibre 自定义属性、`align`、百分比 `width` 等外来与排版属性全剥）+ 呈现元素 `center`/`font`/`big`/`tt`/`strike` 去标签留子节点 + 章内重复 id 去重（保首次）+ XHTML 自闭合归一（非 void 元素 `<tag .../>` 先展开成 `<tag ...></tag>`，否则 HTML5 解析把 `<a/>` 当开标签吞后续正文）+ 未知元素去标签留子节点（svg/mathml 命名空间子树保留）+ style/on*/epub:type 剥除——epub:type 不按 local 剥否则误杀 `<ol type="a">`；BOM 嗅探解码 UTF-8/UTF-16）、`mod.rs`（EpubFrontend 编排）。
 
 ### 编址与链接（实测结论）
 
